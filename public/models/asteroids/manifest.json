@@ -10,7 +10,7 @@
    "shape": "spinning_top",
    "source": "Bennu (OSIRIS-REx OLA v21)",
    "file": "asteroid-spinning_top.glb",
-   "bytes": 3428008,
+   "bytes": 1288576,
    "variants": 3,
    "lods": [
     280,
@@ -20,8 +20,8 @@
    ],
    "materials": 3,
    "albedoPx": [
-    768,
-    384
+    512,
+    256
    ],
    "normalPx": [
     512,
@@ -32,7 +32,7 @@
    "shape": "rubble_pile",
    "source": "Itokawa (Hayabusa)",
    "file": "asteroid-rubble_pile.glb",
-   "bytes": 732324,
+   "bytes": 277856,
    "variants": 3,
    "lods": [
     280,
@@ -41,8 +41,8 @@
    ],
    "materials": 3,
    "albedoPx": [
-    768,
-    384
+    512,
+    256
    ],
    "normalPx": [
     512,
@@ -53,7 +53,7 @@
    "shape": "elongated_potato",
    "source": "Eros (NEAR Shoemaker)",
    "file": "asteroid-elongated_potato.glb",
-   "bytes": 939720,
+   "bytes": 247936,
    "variants": 3,
    "lods": [
     280,
@@ -62,8 +62,8 @@
    ],
    "materials": 3,
    "albedoPx": [
-    768,
-    384
+    512,
+    256
    ],
    "normalPx": [
     512,
@@ -74,7 +74,7 @@
    "shape": "craggy_rock",
    "source": "Phobos (Mars Express)",
    "file": "asteroid-craggy_rock.glb",
-   "bytes": 2872136,
+   "bytes": 1104908,
    "variants": 3,
    "lods": [
     280,
@@ -84,8 +84,8 @@
    ],
    "materials": 3,
    "albedoPx": [
-    768,
-    384
+    512,
+    256
    ],
    "normalPx": [
     512,
@@ -96,7 +96,7 @@
    "shape": "cratered_potato",
    "source": "Vesta (Dawn)",
    "file": "asteroid-cratered_potato.glb",
-   "bytes": 2795052,
+   "bytes": 1181776,
    "variants": 3,
    "lods": [
     280,
@@ -106,8 +106,8 @@
    ],
    "materials": 3,
    "albedoPx": [
-    768,
-    384
+    512,
+    256
    ],
    "normalPx": [
     512,
@@ -118,7 +118,7 @@
    "shape": "comet_nucleus",
    "source": "67P/Churyumov-Gerasimenko (Rosetta)",
    "file": "asteroid-comet_nucleus.glb",
-   "bytes": 2441960,
+   "bytes": 1146148,
    "variants": 3,
    "lods": [
     280,
@@ -128,8 +128,8 @@
    ],
    "materials": 3,
    "albedoPx": [
-    768,
-    384
+    512,
+    256
    ],
    "normalPx": [
     512,
@@ -140,7 +140,7 @@
    "shape": "contact_binary",
    "source": "4179 Toutatis (Goldstone radar)",
    "file": "asteroid-contact_binary.glb",
-   "bytes": 2025648,
+   "bytes": 1068028,
    "variants": 3,
    "lods": [
     280,
@@ -150,8 +150,8 @@
    ],
    "materials": 3,
    "albedoPx": [
-    768,
-    384
+    512,
+    256
    ],
    "normalPx": [
     512,
@@ -162,7 +162,7 @@
    "shape": "dwarf_planet",
    "source": "Ceres (Dawn)",
    "file": "asteroid-dwarf_planet.glb",
-   "bytes": 2326876,
+   "bytes": 1149812,
    "variants": 3,
    "lods": [
     280,
@@ -172,8 +172,8 @@
    ],
    "materials": 3,
    "albedoPx": [
-    768,
-    384
+    512,
+    256
    ],
    "normalPx": [
     512,

@@ -59,6 +59,10 @@ type AsteroidSpec = {
 // material are shared per (archetype, variant, LOD); only the transform
 // (radius, stretch, tilt) is per asteroid, so `seed` stays the only source
 // of per-asteroid variation.
+// v0.83.0 — the GLBs are WebP-textured and carry KHR_mesh_quantization
+// (POSITION int16, NORMAL int8, TEXCOORD_0 uint16, all `normalized`), so the
+// whole library is 4.8 MB instead of 17.6 MB. three r160 decodes that
+// natively; `loadAsteroidModels()` fetches the eight files in parallel.
 
 type Chunk = {
   id: ChunkId;
@@ -221,7 +225,7 @@ Four code-level fixes plus one measurement hook. **No profiler run yet**, so the
 #### Measurement tooling
 
 - **`scripts/perf-compare.mjs`** — loads the same build three times (`?legacy=1`, no flag, `?capture=1`) at a fixed viewport and device pixel ratio, presses a key so every run sits at the same PLAYING spawn (the DEMO AI would move the camera and change the visible field), then reports median/min draw calls, drawn triangles, scene verts/tris, the chosen scale, the drawing-buffer size and fps. A second phase flips one lever at a time inside ONE page and measures that page's own `requestAnimationFrame` rate, which is the cleanest A/B a headless browser can give. `--no-ab` skips the second phase. Requires a running server (`npm run preview` or `npm run dev`).
-- **`window.__perf`** — live snapshot, one object mutated in place (no per-frame allocation): `mode` (`adaptive` | `capture` | `legacy`), `state`, `drawCalls`, `drawnTris`, `sceneVerts`, `sceneTris`, `asteroids`, `resolution` (`scale`, `pixelRatio`, `basePixelRatio`, `width`, `height`, `pixels`, `avgFrameMs`, `reason`).
+- **`window.__perf`** — live snapshot, one object mutated in place (no per-frame allocation): `mode` (`adaptive` | `capture` | `legacy`), `state`, `drawCalls`, `drawnTris`, `sceneVerts`, `sceneTris`, `asteroids`, `resolution` (`scale`, `pixelRatio`, `basePixelRatio`, `width`, `height`, `pixels`, `avgFrameMs`, `reason`), `collisionMs`, `collisionMsAvg`, `collisionMsMax` (time inside `processCollisions()`, see 8.3).
 - **Debug HUD rows** — `Draw calls` (added in v0.76.0), `Draw tris`, `Res scale`, `Pixels`. `Res scale` and `Pixels` sit high in the column so they stay visible without scrolling.
 - **`?legacy=1`** — the A/B switch INSIDE the same build: fixed resolution (controller off, base pixel ratio), the old 600u shadow box (`SHADOW_LEGACY_FRUSTUM_HALF_SIZE`) and every asteroid casting again (`setAsteroidShadowCastDistance(Infinity)`). Nothing else changes, so before/after numbers come from one artifact.
 
@@ -274,8 +278,8 @@ Not modelled on purpose: bullet ↔ bullet, bullet ↔ power-up, beam ↔ power-
 | `BULLET_RADIUS` | 0.15 | bullet collision sphere |
 | `SHIP_SHIP_RESTITUTION` | 0.6 | bounciness of a ship ↔ ship hit |
 | `SHIP_ASTEROID_RESTITUTION` | 0.35 | bounciness of a ship ↔ rock hit |
-| `IMPACT_DAMAGE_PER_SPEED` | 0.55 | damage per u/s of closing speed |
-| `IMPACT_DAMAGE_MIN` / `IMPACT_DAMAGE_MAX` | 8 / 60 | damage clamp (a graze cannot kill, a full ram cannot overkill) |
+| `IMPACT_DAMAGE_PER_SPEED` | 0.22 | damage per u/s of closing speed (v0.82.1, was 0.55) |
+| `IMPACT_DAMAGE_MIN` / `IMPACT_DAMAGE_MAX` | 6 / 30 | damage clamp (a graze cannot kill, a full ram cannot overkill) |
 | `RAM_DAMAGE_MIN_SPEED` | 25 u/s | slower rams bounce but do not damage |
 | `SHIP_IMPACT_COOLDOWN_S` (`src/main.js`) | 0.35 s | per-hull contact-damage throttle (push runs every frame) |
 
@@ -285,6 +289,22 @@ Not modelled on purpose: bullet ↔ bullet, bullet ↔ power-up, beam ↔ power-
 - A survivable asteroid hit **no longer teleports the hull to the spawn**. The bounce separates it and the hit costs energy by impact speed. Only a lethal hit resets.
 - The laser cuts ships. One hit per `fire()` pulse per hull, firer excluded.
 - Damage from bullets, rams and beams goes through one `applyPlayerDamage()` in `src/main.js`, so the hull/shield multipliers and the GAME_OVER transition exist once.
+
+#### Live check + tuning (v0.82.1)
+
+Measured in the running game (headless Chromium against the dev server, PLAYING, hull 100, regen 5/s), by parking a rock / a pirate ahead of the hull and driving into it at a set speed:
+
+| test | result |
+|---|---|
+| ram a rock (r = 5.03) at 150 u/s | energy 100 → 70 (the 30 cap), hull velocity −150 → **+16 u/s** (bounce), rock shoved to 33.6 u/s, gap opens to 55 u in 2 s, **one** damage event only |
+| ram the same rock at 80 u/s | energy 100 → 84 (16 damage) |
+| ram a pirate at 150 u/s | pirate HP 3 → 2, player −30, pirate shoved to 114 u/s |
+| laser pulse on a pirate | HP 3 → 2 per pulse across 2 pulses — one hit per pulse, not per frame |
+| collision cost, 296 asteroids | mean **0.39 ms**, p50 0.40 ms, p95 0.50 ms, worst 1.6 ms per frame (headless frame 18.6 ms) |
+
+The first pass shipped 0.55 per u/s with a 60 cap: a full-speed rock ram took 60% of the hull and an 80 u/s arrival took 44, so two rocks ended a run. 0.22 with a 30 cap makes a full-speed ram cost 30% (three rams kill) and a cruise-speed hit cost ~16. The bounce and the mass asymmetry were correct before the tuning and are unchanged.
+
+The collision cost is published per frame as `window.__perf.collisionMs` (last frame), `collisionMsAvg` (EMA, α = 0.05) and `collisionMsMax` (worst since boot).
 
 ---
 

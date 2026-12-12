@@ -91,7 +91,7 @@ VARIANTS = [
     (0.14, 2.3, (1.12, 0.92, 1.00)),
 ]
 # Embedded texture sizes. Equirect albedo (2:1) + square normal map.
-ALBEDO_W, ALBEDO_H = 768, 384
+ALBEDO_W, ALBEDO_H = 512, 256
 NORMAL_SIZE = 512
 
 
@@ -188,6 +188,16 @@ def normalize_unit(obj):
     return obj
 
 
+def count_boundary_edges(obj):
+    """Open edges of one mesh, after welding the exporter's seam splits."""
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-4)
+    n = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+    bm.free()
+    return n
+
+
 def make_watertight(obj, label=""):
     """Weld split vertices, close boundary holes, fix face winding.
 
@@ -202,10 +212,23 @@ def make_watertight(obj, label=""):
     bm.from_mesh(me)
     before = sum(1 for e in bm.edges if len(e.link_faces) == 1)
     bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-4)
-    # Collapse decimation leaves zero-area faces. The glTF exporter drops them,
-    # which opens a new boundary edge at every one of them (measured 9 per
-    # Bennu tier) — so dissolve them here and fill what that reopens.
+    # Collapse decimation leaves zero-area faces. They still count as faces
+    # here, so the boundary count below stays 0 — but the glTF exporter drops
+    # them, and every dropped face opens a 3-edge hole in the shipped GLB
+    # (measured: 3 zero-area triangles per Bennu mesh, 9 boundary edges in
+    # every tier). Delete them ourselves and fill what that reopens.
     bmesh.ops.dissolve_degenerate(bm, dist=1e-5, edges=bm.edges)
+    degenerate = [f for f in bm.faces if f.calc_area() < 1e-9]
+    if degenerate:
+        bmesh.ops.delete(bm, geom=degenerate, context="FACES")
+    # The OLA Bennu source carries three stray triangles per mesh: faces whose
+    # three edges are all open, i.e. floating patches that touch nothing. They
+    # are not holes (the shell around them is closed), but every boundary-edge
+    # audit counts them as 9 open edges. A closed island has 2 faces per edge,
+    # so this only ever removes open debris.
+    stray = [f for f in bm.faces if all(len(e.link_faces) == 1 for e in f.edges)]
+    if stray:
+        bmesh.ops.delete(bm, geom=stray, context="FACES")
     bmesh.ops.holes_fill(bm, edges=bm.edges, sides=0)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.edges.ensure_lookup_table()
@@ -482,7 +505,11 @@ def export_glb(objects, out_path):
         export_texcoords=True,
         export_normals=True,
         export_materials="EXPORT",
-        export_image_format="AUTO",
+        # WebP instead of PNG: the six maps per archetype were 10.8 MB of the
+        # 17.6 MB library. three r160 loads EXT_texture_webp natively.
+        export_image_format="WEBP",
+        export_image_quality=82,
+        export_image_webp_fallback=False,
         export_yup=True,
     )
 
@@ -618,6 +645,12 @@ def build_archetype(geo_file, albedo_file, shape, label, src_dir):
     export_glb(export_objects, out_path)
     size = os.path.getsize(out_path)
     print(f"  -> {out_path} ({size / 1024 / 1024:.2f} MB)")
+    # Read the shipped file back: the in-Blender count cannot see what the
+    # exporter drops, so this is the only honest hole check.
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.import_scene.gltf(filepath=out_path)
+    holes = sum(count_boundary_edges(o) for o in bpy.context.scene.objects if o.type == "MESH")
+    print(f"  VERIFY {shape}: {holes} boundary edges in the exported GLB")
     return {
         "shape": shape,
         "source": label,

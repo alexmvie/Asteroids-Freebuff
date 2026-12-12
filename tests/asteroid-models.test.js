@@ -32,7 +32,9 @@ for (const shape of MODEL_SHAPES) {
 
   test(`Asteroid model ${shape}: GLB exists and is non-trivial`, () => {
     assert.ok(existsSync(path), `missing ${path}`);
-    assert.ok(statSync(path).size > 200_000, `${path} is suspiciously small`);
+    // v0.83.0 — WebP textures + quantized geometry: the smallest archetype is
+    // ~180 KB, so the floor is 120 KB (a truncated file lands far below it).
+    assert.ok(statSync(path).size > 120_000, `${path} is suspiciously small`);
     const buf = readFileSync(path);
     for (let i = 0; i < GLB_MAGIC.length; i++) {
       assert.equal(buf[i], GLB_MAGIC[i], `GLB magic byte ${i} mismatch`);

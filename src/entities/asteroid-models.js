@@ -151,11 +151,23 @@ export function loadAsteroidModels({ baseUrl = '/models/asteroids', shapes = MOD
       const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
       const loader = new GLTFLoader();
       const archetypes = [];
-      for (const shape of shapes) {
-        const gltf = await loader.loadAsync(`${baseUrl}/asteroid-${shape}.glb`);
-        const parsed = parseAsteroidModelScene(shape, gltf.scene);
+      // v0.83.0 — fetch in parallel. Eight sequential round trips made the
+      // first frame wait for the whole library; one failing file now only
+      // drops its own archetype instead of the whole library.
+      const parsedScenes = await Promise.all(
+        shapes.map(async (shape) => {
+          try {
+            const gltf = await loader.loadAsync(`${baseUrl}/asteroid-${shape}.glb`);
+            return parseAsteroidModelScene(shape, gltf.scene);
+          } catch (err) {
+            console.warn(`[asteroid-models] ${shape}.glb failed:`, err?.message);
+            return null;
+          }
+        }),
+      );
+      for (const parsed of parsedScenes) {
         if (!parsed) {
-          console.warn(`[asteroid-models] no meshes in ${shape}.glb — skipping`);
+          console.warn('[asteroid-models] an archetype GLB was unusable — skipping');
           continue;
         }
         // Matte regolith, physically dark. The photographic albedo already
