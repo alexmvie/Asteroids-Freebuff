@@ -51,8 +51,10 @@ type AsteroidSpec = {
 // v0.79.0 — SHAPE_TYPES → model archetype (src/entities/asteroid-models.js):
 //   spinning_top → Bennu · rubble_pile → Itokawa · elongated_potato → Eros
 //   craggy_rock → Phobos · cratered_potato → Vesta
-// 3 variants x 4 LOD tiers (280 / 1100 / 4000 / 10000 tris, near tier at
-// 10u). Every variant owns its material (own rolled albedo + own baked
+// v0.82.0 — three more real bodies (8 shapes total):
+//   comet_nucleus → 67P · contact_binary → Toutatis · dwarf_planet → Ceres
+// 3 variants x up to 4 LOD tiers (280 / 1100 / 4000 / 10000 tris, near tier
+// at 10u). Every variant owns its material (own rolled albedo + own baked
 // normal map), so the texture does not repeat per variant. Geometry +
 // material are shared per (archetype, variant, LOD); only the transform
 // (radius, stretch, tilt) is per asteroid, so `seed` stays the only source

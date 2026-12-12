@@ -17,6 +17,9 @@ import * as THREE from 'three';
 //   elongated_potato  <- Eros       (NEAR Shoemaker)
 //   craggy_rock       <- Phobos     (Mars Express)
 //   cratered_potato   <- Vesta      (Dawn FC HAMO)
+//   comet_nucleus     <- 67P        (Rosetta)
+//   contact_binary    <- Toutatis   (Goldstone radar)
+//   dwarf_planet      <- Ceres      (Dawn)
 //
 // v0.81.0 — every archetype ships 3 shape variants x 3 LOD tiers (280 /
 // 1100 / 4000 triangles), plus a 4th NEAR tier (10 000 triangles) where the
@@ -36,6 +39,10 @@ export const MODEL_SHAPES = Object.freeze([
   'elongated_potato',
   'craggy_rock',
   'cratered_potato',
+  // v0.82.0 — 67P, Toutatis, Ceres: three more real bodies against repetition.
+  'comet_nucleus',
+  'contact_binary',
+  'dwarf_planet',
 ]);
 
 /**

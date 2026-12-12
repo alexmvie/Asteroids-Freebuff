@@ -50,6 +50,10 @@ const ASTEROID_SHAPE_ORDER = [
   SHAPE_TYPES.RUBBLE_PILE,
   SHAPE_TYPES.ELONGATED_POTATO,
   SHAPE_TYPES.CRAGGY_ROCK,
+  // v0.82.0 — 67P, Toutatis, Ceres.
+  SHAPE_TYPES.COMET_NUCLEUS,
+  SHAPE_TYPES.CONTACT_BINARY,
+  SHAPE_TYPES.DWARF_PLANET,
 ];
 
 const POWERUP_TYPE_ORDER = ['shield', 'speed', 'energy', 'credits', 'hull', 'weapon'];
@@ -264,6 +268,9 @@ const SHAPE_LABELS = {
   rubble_pile: 'Rubble Pile (Itokawa)',
   elongated_potato: 'Elongated Potato (Eros)',
   craggy_rock: 'Craggy Rock',
+  comet_nucleus: 'Comet Nucleus (67P)',
+  contact_binary: 'Contact Binary (Toutatis)',
+  dwarf_planet: 'Dwarf Planet (Ceres)',
 };
 
 /**

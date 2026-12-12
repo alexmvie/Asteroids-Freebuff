@@ -975,6 +975,15 @@ function buildAsteroidMesh(spec) {
       if (shapeType === 0) return buildSpinningTopGeometry(radius, detail, ox, oy, oz);
       if (shapeType === 1) return buildCrateredPotatoGeometry(radius, detail, ox, oy, oz);
       if (shapeType === 3) return buildElongatedPotatoGeometry(radius, detail, ox, oy, oz);
+      // v0.82.0 — the three new shapes only exist as baked models. These
+      // branches keep the procedural fallback (Node tests, failed asset load)
+      // rendering something plausible instead of a craggy default.
+      //   comet_nucleus (67P)  → ridged craggy rock
+      //   contact_binary (Toutatis) → stretched elongated body
+      //   dwarf_planet (Ceres) → cratered capsule
+      if (shapeType === 5) return buildCraggyRockGeometry(radius, detail, ox, oy, oz);
+      if (shapeType === 6) return buildElongatedPotatoGeometry(radius, detail, ox, oy, oz);
+      if (shapeType === 7) return buildCrateredPotatoGeometry(radius, detail, ox, oy, oz);
       // shapeType 4 (craggy_rock) + defensive fallback for unknown
       // types (v0.69.5 removed the torus "donut"; v0.71.5 keeps the
       // craggy builder as the safe default).

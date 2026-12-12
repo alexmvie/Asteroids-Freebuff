@@ -43,9 +43,9 @@ function makeHarness() {
   return { scene, camera, showcase, gameMesh, keepMesh };
 }
 
-test('Showcase: catalogue has all 19 game objects in stable order', () => {
+test('Showcase: catalogue has all 22 game objects in stable order', () => {
   const { showcase } = makeHarness();
-  assert.equal(showcase.getCount(), 19);
+  assert.equal(showcase.getCount(), 22);
 
   const labels = [];
   showcase.activate();
@@ -55,27 +55,31 @@ test('Showcase: catalogue has all 19 game objects in stable order', () => {
   }
   showcase.deactivate();
 
-  // 5 asteroid shapes (texture 1) + 6 Blender-baked archetypes
-  // (v0.73.4 + v0.73.8 moon potato) + player ship + pirate + 6 power-ups.
+  // 8 asteroid shapes (texture 1; v0.82.0 added 67P/Toutatis/Ceres) + 6
+  // Blender-baked archetypes (v0.73.4 + v0.73.8 moon potato) + player ship
+  // + pirate + 6 power-ups.
   assert.equal(labels[0], 'Asteroid · Spinning Top (Bennu/Ryugu) · Texture 1/5');
   assert.equal(labels[1], 'Asteroid · Cratered Potato · Texture 1/5');
   assert.equal(labels[2], 'Asteroid · Rubble Pile (Itokawa) · Texture 1/5');
   assert.equal(labels[3], 'Asteroid · Elongated Potato (Eros) · Texture 1/5');
   assert.equal(labels[4], 'Asteroid · Craggy Rock · Texture 1/5');
-  assert.equal(labels[5], 'Blender · Moon Potato (LOLA DEM)');
-  assert.equal(labels[6], 'Blender · Spinning Top (Bennu/Ryugu)');
-  assert.equal(labels[7], 'Blender · Cratered Potato');
-  assert.equal(labels[8], 'Blender · Rubble Pile (Itokawa)');
-  assert.equal(labels[9], 'Blender · Elongated Potato (Eros)');
-  assert.equal(labels[10], 'Blender · Craggy Rock');
-  assert.equal(labels[11], 'Player Ship · Skyfighter');
-  assert.equal(labels[12], 'Pirate Ship · Hazard');
-  assert.equal(labels[13], 'Power-up · SHIELD');
-  assert.equal(labels[14], 'Power-up · SPEED');
-  assert.equal(labels[15], 'Power-up · ENERGY');
-  assert.equal(labels[16], 'Power-up · CREDITS');
-  assert.equal(labels[17], 'Power-up · HULL');
-  assert.equal(labels[18], 'Power-up · WEAPON');
+  assert.equal(labels[5], 'Asteroid · Comet Nucleus (67P) · Texture 1/5');
+  assert.equal(labels[6], 'Asteroid · Contact Binary (Toutatis) · Texture 1/5');
+  assert.equal(labels[7], 'Asteroid · Dwarf Planet (Ceres) · Texture 1/5');
+  assert.equal(labels[8], 'Blender · Moon Potato (LOLA DEM)');
+  assert.equal(labels[9], 'Blender · Spinning Top (Bennu/Ryugu)');
+  assert.equal(labels[10], 'Blender · Cratered Potato');
+  assert.equal(labels[11], 'Blender · Rubble Pile (Itokawa)');
+  assert.equal(labels[12], 'Blender · Elongated Potato (Eros)');
+  assert.equal(labels[13], 'Blender · Craggy Rock');
+  assert.equal(labels[14], 'Player Ship · Skyfighter');
+  assert.equal(labels[15], 'Pirate Ship · Hazard');
+  assert.equal(labels[16], 'Power-up · SHIELD');
+  assert.equal(labels[17], 'Power-up · SPEED');
+  assert.equal(labels[18], 'Power-up · ENERGY');
+  assert.equal(labels[19], 'Power-up · CREDITS');
+  assert.equal(labels[20], 'Power-up · HULL');
+  assert.equal(labels[21], 'Power-up · WEAPON');
 });
 
 test('Showcase: Blender-baked entry builds a showcaseEntry-tagged wrapper without throwing (v0.73.4)', () => {
@@ -86,13 +90,13 @@ test('Showcase: Blender-baked entry builds a showcaseEntry-tagged wrapper withou
   // verified separately in the dev server.
   const { showcase } = makeHarness();
   assert.doesNotThrow(() => showcase.activate());
-  showcase.setIndex(5);
+  showcase.setIndex(8);
   assert.equal(showcase.getLabel(), 'Blender · Moon Potato (LOLA DEM)');
   assert.doesNotThrow(() => showcase.update(0.016));
-  showcase.setIndex(6);
+  showcase.setIndex(9);
   assert.equal(showcase.getLabel(), 'Blender · Spinning Top (Bennu/Ryugu)');
   assert.doesNotThrow(() => showcase.update(0.016));
-  showcase.setIndex(10);
+  showcase.setIndex(13);
   assert.equal(showcase.getLabel(), 'Blender · Craggy Rock');
   assert.doesNotThrow(() => showcase.update(0.016));
   showcase.deactivate();
@@ -137,7 +141,7 @@ test('Showcase: asteroid texture navigation cycles 1..5', () => {
   assert.ok(showcase.getLabel().includes('Texture 5/5'), 'texPrev wraps 1->5');
 
   // Texture navigation is a no-op for non-asteroid entries.
-  showcase.setIndex(11); // player ship (v0.73.4: 5-10 are the Blender bakes)
+  showcase.setIndex(14); // player ship (8 asteroid shapes + 6 Blender bakes precede it)
   showcase.texNext();
   assert.equal(showcase.getLabel(), 'Player Ship · Skyfighter');
   showcase.deactivate();
@@ -232,7 +236,7 @@ test('Showcase: camera reset-on-switch toggle (v0.73.5) — default OFF keeps th
 test('Showcase: camera reset-on-switch toggle (v0.73.5) — ON re-frames immediately + on every switch', () => {
   const { showcase, camera } = makeHarness();
   showcase.activate();
-  showcase.setIndex(13); // power-up: dist 7 (reset ON re-frames current object)
+  showcase.setIndex(16); // power-up: dist 7 (reset ON re-frames current object)
   showcase.setResetOrbitOnSwitch(true);
   assert.equal(showcase.getResetOrbitOnSwitch(), true);
   const d = Math.hypot(camera.position.x, camera.position.y, camera.position.z);
@@ -254,7 +258,7 @@ test('Showcase: getCurrentMaterials returns the current object\'s unique materia
   assert.ok(mats.every((m) => m && typeof m === 'object'), 'entries are material objects');
   // No duplicates by reference.
   assert.equal(new Set(mats).size, mats.length, 'materials de-duplicated');
-  showcase.setIndex(11); // player ship (multi-material)
+  showcase.setIndex(14); // player ship (multi-material)
   const shipMats = showcase.getCurrentMaterials();
   assert.ok(shipMats.length >= 1, 'ship has materials');
   showcase.deactivate();

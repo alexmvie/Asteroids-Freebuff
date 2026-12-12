@@ -36,6 +36,9 @@ Third-party assets used in this project, with their required attribution.
 | `elongated_potato` | (433) Eros | NEAR Shoemaker shape model | NASA 3D Resources `Eros_1_10.glb` |
 | `craggy_rock` | Phobos | Mars Express / MOLA model | NASA 3D Resources `24878_Phobos_1_1000.glb` |
 | `cratered_potato` | (4) Vesta | Dawn FC HAMO model | NASA 3D Resources `Vesta_1_100.glb` |
+| `comet_nucleus` | 67P/Churyumov-Gerasimenko | Rosetta SPC shape model (SHAP2, 1 M plates) | PDS/PSA Rosetta SHAPE archive via SBN `cg_mspcd_shap2_001m_cart.obj` |
+| `contact_binary` | (4179) Toutatis | Goldstone radar model (Hudson et al. 2003, 39 996 facets) | PDS SBN radar shape models `4179toutatis2.tab.obj` |
+| `dwarf_planet` | (1) Ceres | Dawn SPC model | NASA 3D Resources `Ceres_1_1000.glb` |
 
 **Download URLs** (public domain):
 
@@ -46,11 +49,20 @@ https://assets.science.nasa.gov/content/dam/science/psd/solar/2023/09/i/Itokawa_
 https://assets.science.nasa.gov/content/dam/science/psd/solar/2023/09/e/Eros_1_10.glb
 https://assets.science.nasa.gov/content/dam/science/psd/mars/resources/gltf_files/24878_Phobos_1_1000.glb
 https://assets.science.nasa.gov/content/dam/science/psd/solar/2023/09/v/Vesta_1_100.glb
+https://sbn.psi.edu/pds/shape-models/files/67P/cg_mspcd_shap2_001m_cart.obj
+https://sbn.psi.edu/pds/shape-models/files/RADAR/4179toutatis2.tab.obj
+https://assets.science.nasa.gov/content/dam/science/psd/solar/2023/09/c/Ceres_1_1000.glb
 ```
+
+The PDS/PSA 67P model is a joint ESA/NASA archive product: credit "ESA/Rosetta/MPS for OSIRIS Team". Nothing here is share-alike.
+
+**Watertightness.** Every source is welded (`remove_doubles`) and hole-filled in the bake before decimation. Without that step, the glTF importer's UV/normal seam splits make collapse decimation shrink each face island on its own and tear the body open (measured up to 499 boundary edges per near tier — visible holes). `scripts/blender/audit_asteroid_meshes.py` re-checks the baked GLBs; 7 of 8 report 0 boundary edges, `spinning_top` keeps 90 hairline cracks (longest 0.3 % of the body radius) that no weld/fill/remesh step closes.
 
 **Processing** (all offline, reproducible): `scripts/blender/build_asteroid_library.py` imports each GLB, normalizes it to a unit radius, caps the geometry at 260 k triangles, builds 3 shape variants (identity + 2 low-frequency normal-direction warps), and decimates each variant to 4 LOD tiers (280 / 1100 / 4000 / 10 000 triangles) with smooth shading. Every tier gets spherical UVs, the real photographic albedo is baked onto them (768×384 equirect), and the other two variants use the same map rolled by a third and two thirds of a turn, so the texture does not repeat. A tangent-space normal map (512×512) is baked per variant from the warped high-poly mesh, so the OLA boulder relief survives at every tier. Output: one GLB per archetype, 12 meshes + 3 materials (albedo + normal each).
 
-**Bennu near tier:** the geometry comes from the 322 MB `bennu_OLA_v21_PTM_very-high.glb` (17.9 M triangles, no UVs, no textures). It is decimated to the 260 k bake cap, and the photo albedo is transferred from the textured 2.7 k-triangle `Bennu_1_1.glb` by a selected-to-active bake.
+**Bennu near tier:** the geometry comes from the 322 MB `bennu_OLA_v21_PTM_very-high.glb` (17.9 M triangles, no UVs, no textures). It is decimated to the 150 k bake cap, and the photo albedo is transferred from the textured 2.7 k-triangle `Bennu_1_1.glb` by a selected-to-active bake.
+
+**Bodies without a photo map:** 67P and Toutatis ship as bare clay meshes (no UVs, no textures). Their albedo is generated in the bake as a seamless dark regolith (base 0.085 / 0.105 sRGB), and the real relief still comes from the baked normal map. Ceres uses its bundled `Ceres_1_1000.glb` texture like the other NASA bodies.
 
 ```sh
 blender -b --python scripts/blender/build_asteroid_library.py -- \

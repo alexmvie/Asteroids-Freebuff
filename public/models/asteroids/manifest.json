@@ -10,7 +10,7 @@
    "shape": "spinning_top",
    "source": "Bennu (OSIRIS-REx OLA v21)",
    "file": "asteroid-spinning_top.glb",
-   "bytes": 3610364,
+   "bytes": 3428008,
    "variants": 3,
    "lods": [
     280,
@@ -32,7 +32,7 @@
    "shape": "rubble_pile",
    "source": "Itokawa (Hayabusa)",
    "file": "asteroid-rubble_pile.glb",
-   "bytes": 749384,
+   "bytes": 732324,
    "variants": 3,
    "lods": [
     280,
@@ -53,7 +53,7 @@
    "shape": "elongated_potato",
    "source": "Eros (NEAR Shoemaker)",
    "file": "asteroid-elongated_potato.glb",
-   "bytes": 958852,
+   "bytes": 939720,
    "variants": 3,
    "lods": [
     280,
@@ -74,7 +74,7 @@
    "shape": "craggy_rock",
    "source": "Phobos (Mars Express)",
    "file": "asteroid-craggy_rock.glb",
-   "bytes": 2922028,
+   "bytes": 2872136,
    "variants": 3,
    "lods": [
     280,
@@ -96,7 +96,73 @@
    "shape": "cratered_potato",
    "source": "Vesta (Dawn)",
    "file": "asteroid-cratered_potato.glb",
-   "bytes": 2819860,
+   "bytes": 2795052,
+   "variants": 3,
+   "lods": [
+    280,
+    1100,
+    4000,
+    10000
+   ],
+   "materials": 3,
+   "albedoPx": [
+    768,
+    384
+   ],
+   "normalPx": [
+    512,
+    512
+   ]
+  },
+  {
+   "shape": "comet_nucleus",
+   "source": "67P/Churyumov-Gerasimenko (Rosetta)",
+   "file": "asteroid-comet_nucleus.glb",
+   "bytes": 2441960,
+   "variants": 3,
+   "lods": [
+    280,
+    1100,
+    4000,
+    10000
+   ],
+   "materials": 3,
+   "albedoPx": [
+    768,
+    384
+   ],
+   "normalPx": [
+    512,
+    512
+   ]
+  },
+  {
+   "shape": "contact_binary",
+   "source": "4179 Toutatis (Goldstone radar)",
+   "file": "asteroid-contact_binary.glb",
+   "bytes": 2025648,
+   "variants": 3,
+   "lods": [
+    280,
+    1100,
+    4000,
+    10000
+   ],
+   "materials": 3,
+   "albedoPx": [
+    768,
+    384
+   ],
+   "normalPx": [
+    512,
+    512
+   ]
+  },
+  {
+   "shape": "dwarf_planet",
+   "source": "Ceres (Dawn)",
+   "file": "asteroid-dwarf_planet.glb",
+   "bytes": 2326876,
    "variants": 3,
    "lods": [
     280,

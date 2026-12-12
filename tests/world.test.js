@@ -583,26 +583,30 @@ test('updateStreamingBubble: chunksPerFrame cap does NOT count reactivations', (
 // shapeToIndex, generateChunk spec.shape field)
 // ---------------------------------------------------------------------------
 
-test('SHAPE_TYPES: enum has the 5 research-backed shapes with frozen string IDs', () => {
-  // v0.71.5 — 5-shape realistic pool (replaces the v0.69.6 4-shape
-  // enum). Research-backed from spacecraft imagery: spinning_top
-  // (Bennu/Ryugu equatorial ridge), cratered_potato (classic),
-  // rubble_pile (Itokawa contact pile), elongated_potato (Eros),
-  // craggy_rock (ridged monolith).
+test('SHAPE_TYPES: enum has the 8 real-body shapes with frozen string IDs', () => {
+  // v0.71.5 — 5-shape realistic pool; v0.82.0 appended comet_nucleus
+  // (67P), contact_binary (Toutatis) and dwarf_planet (Ceres) for field
+  // variety. Each id maps to a baked NASA/JAXA shape model.
   assert.equal(SHAPE_TYPES.SPINNING_TOP, 'spinning_top');
   assert.equal(SHAPE_TYPES.CRATERED_POTATO, 'cratered_potato');
   assert.equal(SHAPE_TYPES.RUBBLE_PILE, 'rubble_pile');
   assert.equal(SHAPE_TYPES.ELONGATED_POTATO, 'elongated_potato');
   assert.equal(SHAPE_TYPES.CRAGGY_ROCK, 'craggy_rock');
-  assert.equal(Object.keys(SHAPE_TYPES).length, 5, 'enum has exactly 5 shapes');
+  assert.equal(SHAPE_TYPES.COMET_NUCLEUS, 'comet_nucleus');
+  assert.equal(SHAPE_TYPES.CONTACT_BINARY, 'contact_binary');
+  assert.equal(SHAPE_TYPES.DWARF_PLANET, 'dwarf_planet');
+  assert.equal(Object.keys(SHAPE_TYPES).length, 8, 'enum has exactly 8 shapes');
 });
 
-test('SHAPE_WEIGHTS: target distribution (20/25/15/15/25) sums to 100', () => {
-  assert.equal(SHAPE_WEIGHTS.spinning_top, 20, 'spinning_top: 20%');
-  assert.equal(SHAPE_WEIGHTS.cratered_potato, 25, 'cratered: 25%');
-  assert.equal(SHAPE_WEIGHTS.rubble_pile, 15, 'rubble_pile: 15%');
-  assert.equal(SHAPE_WEIGHTS.elongated_potato, 15, 'elongated: 15%');
-  assert.equal(SHAPE_WEIGHTS.craggy_rock, 25, 'craggy: 25%');
+test('SHAPE_WEIGHTS: target distribution (14/18/13/13/14/9/10/9) sums to 100', () => {
+  assert.equal(SHAPE_WEIGHTS.spinning_top, 14, 'spinning_top: 14%');
+  assert.equal(SHAPE_WEIGHTS.cratered_potato, 18, 'cratered: 18%');
+  assert.equal(SHAPE_WEIGHTS.rubble_pile, 13, 'rubble_pile: 13%');
+  assert.equal(SHAPE_WEIGHTS.elongated_potato, 13, 'elongated: 13%');
+  assert.equal(SHAPE_WEIGHTS.craggy_rock, 14, 'craggy: 14%');
+  assert.equal(SHAPE_WEIGHTS.comet_nucleus, 9, 'comet_nucleus: 9%');
+  assert.equal(SHAPE_WEIGHTS.contact_binary, 10, 'contact_binary: 10%');
+  assert.equal(SHAPE_WEIGHTS.dwarf_planet, 9, 'dwarf_planet: 9%');
   // validateShapeWeights is a guard helper; default arg = SHAPE_WEIGHTS.
   assert.equal(validateShapeWeights(), true, 'SHAPE_WEIGHTS sums to 100');
   // Custom-argument test: a malformed table is rejected.
@@ -627,17 +631,25 @@ test('pickShapeType: boundary r-values pick the expected bucket', () => {
   // r=74.99/100 ≈ 0.7499 → elongated cumulative = 75, 74.99<75 → elongated.
   // r=75/100 = 0.75 → cum after [spinning, cratered, rubble, elongated] = 75, 75<75 false → craggy.
   // r=99.99/100 ≈ 0.9999 → craggy cumulative = 100, 99.99<100 → craggy.
+  // v0.82.0 buckets: [14, 18, 13, 13, 14, 9, 10, 9] → cumulative
+  // 14 / 32 / 45 / 58 / 72 / 81 / 91 / 100.
   const cases = [
     { r: 0.0, expected: 'spinning_top' },
-    { r: 0.1999, expected: 'spinning_top' },
-    { r: 0.20, expected: 'cratered_potato' },
-    { r: 0.4499, expected: 'cratered_potato' },
-    { r: 0.45, expected: 'rubble_pile' },
-    { r: 0.5999, expected: 'rubble_pile' },
-    { r: 0.60, expected: 'elongated_potato' },
-    { r: 0.7499, expected: 'elongated_potato' },
-    { r: 0.75, expected: 'craggy_rock' },
-    { r: 0.999, expected: 'craggy_rock' },
+    { r: 0.1399, expected: 'spinning_top' },
+    { r: 0.14, expected: 'cratered_potato' },
+    { r: 0.3199, expected: 'cratered_potato' },
+    { r: 0.32, expected: 'rubble_pile' },
+    { r: 0.4499, expected: 'rubble_pile' },
+    { r: 0.45, expected: 'elongated_potato' },
+    { r: 0.5799, expected: 'elongated_potato' },
+    { r: 0.581, expected: 'craggy_rock' },
+    { r: 0.7199, expected: 'craggy_rock' },
+    { r: 0.72, expected: 'comet_nucleus' },
+    { r: 0.8099, expected: 'comet_nucleus' },
+    { r: 0.81, expected: 'contact_binary' },
+    { r: 0.9099, expected: 'contact_binary' },
+    { r: 0.91, expected: 'dwarf_planet' },
+    { r: 0.999, expected: 'dwarf_planet' },
   ];
   for (const { r, expected } of cases) {
     assert.equal(pickShapeType(() => r), expected, `r=${r} → ${expected}`);
@@ -647,7 +659,7 @@ test('pickShapeType: boundary r-values pick the expected bucket', () => {
 test('pickShapeType: degenerate rng=()=>1 falls back to last bucket (defensive)', () => {
   // mulberry32 returns values in [0, 1) so this should never trigger
   // in production; the defensive fallback returns the last bucket.
-  assert.equal(pickShapeType(() => 1), 'craggy_rock', 'r=1 → defensive last bucket');
+  assert.equal(pickShapeType(() => 1), 'dwarf_planet', 'r=1 → defensive last bucket');
 });
 
 test('pickShapeType: 10000 samples yield statistical distribution within ±3% of target', () => {
@@ -656,7 +668,10 @@ test('pickShapeType: 10000 samples yield statistical distribution within ±3% of
   // gives generous slack for rng correlations and finite-sample noise
   // but still fails fast if the sampler is mis-biased.
   const N = 10000;
-  const counts = { spinning_top: 0, cratered_potato: 0, rubble_pile: 0, elongated_potato: 0, craggy_rock: 0 };
+  const counts = {
+    spinning_top: 0, cratered_potato: 0, rubble_pile: 0, elongated_potato: 0,
+    craggy_rock: 0, comet_nucleus: 0, contact_binary: 0, dwarf_planet: 0,
+  };
   let seq = 0;
   const rng = () => {
     // Linear-congruential helper so we exercise an independent stream
@@ -677,14 +692,18 @@ test('pickShapeType: 10000 samples yield statistical distribution within ±3% of
   }
 });
 
-test('shapeToIndex: maps SHAPE_TYPES values to integer shapeType (v0.71.5 5-shape dispatch)', () => {
+test('shapeToIndex: maps SHAPE_TYPES values to integer shapeType (v0.82.0 8-shape dispatch)', () => {
   // Entity-layer dispatch: 0=spinning_top, 1=cratered, 2=rubble_pile,
-  // 3=elongated, 4=craggy.
+  // 3=elongated, 4=craggy, 5=comet_nucleus, 6=contact_binary,
+  // 7=dwarf_planet. The original five indices never move.
   assert.equal(shapeToIndex('spinning_top'), 0);
   assert.equal(shapeToIndex('cratered_potato'), 1);
   assert.equal(shapeToIndex('rubble_pile'), 2);
   assert.equal(shapeToIndex('elongated_potato'), 3);
   assert.equal(shapeToIndex('craggy_rock'), 4);
+  assert.equal(shapeToIndex('comet_nucleus'), 5);
+  assert.equal(shapeToIndex('contact_binary'), 6);
+  assert.equal(shapeToIndex('dwarf_planet'), 7);
 });
 
 test('shapeToIndex: unknown shape string falls back to craggy (defensive)', () => {

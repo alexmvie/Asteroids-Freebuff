@@ -91,8 +91,9 @@ export const NEBULA_RENDER_THRESHOLD = 0.1;
  * imagery) replaced 'crystalline_shard' (looked like a crystal, not
  * an asteroid) with 'spinning_top', generalized 'contact_binary'
  * (2 lobes) to 'rubble_pile' (3–6 lobes, Itokawa-style), and added
- * 'elongated_potato' (Eros-style 1.6× stretch). The enum therefore
- * has 5 entries.
+ * 'elongated_potato' (Eros-style 1.6× stretch).
+ * v0.82.0 added comet_nucleus, contact_binary and dwarf_planet, so the
+ * enum has 8 entries (5 baked NASA bodies + 3 more for field variety).
  */
 export const SHAPE_TYPES = Object.freeze({
   SPINNING_TOP: 'spinning_top',
@@ -100,6 +101,13 @@ export const SHAPE_TYPES = Object.freeze({
   RUBBLE_PILE: 'rubble_pile',
   ELONGATED_POTATO: 'elongated_potato',
   CRAGGY_ROCK: 'craggy_rock',
+  // v0.82.0 — three more real bodies, each with its own baked model:
+  //   comet_nucleus → 67P/Churyumov-Gerasimenko (Rosetta)
+  //   contact_binary → 4179 Toutatis (Goldstone radar)
+  //   dwarf_planet  → Ceres (Dawn)
+  COMET_NUCLEUS: 'comet_nucleus',
+  CONTACT_BINARY: 'contact_binary',
+  DWARF_PLANET: 'dwarf_planet',
 });
 
 /**
@@ -107,20 +115,27 @@ export const SHAPE_TYPES = Object.freeze({
  * must sum to 100). See `pickShapeType` in `src/world/chunks.js`
  * for the cumulative-distribution sampler.
  *
- * v0.71.5 — Rebalanced for the 5-shape realistic pool:
- *   - spinning_top: 20% — iconic Bennu/Ryugu silhouette
- *   - cratered_potato: 25% — the "classic" asteroid, with real
- *     carved crater bowls (v0.71.5 Worley craters)
- *   - rubble_pile: 15% — Itokawa-style loose contact pile
- *   - elongated_potato: 15% — Eros-style stretched rock
- *   - craggy_rock: 25% — ridged irregular monolith
+ * v0.82.0 — Rebalanced for the 8-shape pool (the three new bodies take
+ * a third of the field so the same silhouette does not come back within
+ * a few seconds of flying):
+ *   - spinning_top: 14% — Bennu
+ *   - cratered_potato: 18% — Vesta
+ *   - rubble_pile: 13% — Itokawa
+ *   - elongated_potato: 13% — Eros
+ *   - craggy_rock: 14% — Phobos
+ *   - comet_nucleus: 9% — 67P
+ *   - contact_binary: 10% — Toutatis
+ *   - dwarf_planet: 9% — Ceres
  */
 export const SHAPE_WEIGHTS = Object.freeze({
-  spinning_top: 20,
-  cratered_potato: 25,
-  rubble_pile: 15,
-  elongated_potato: 15,
-  craggy_rock: 25,
+  spinning_top: 14,
+  cratered_potato: 18,
+  rubble_pile: 13,
+  elongated_potato: 13,
+  craggy_rock: 14,
+  comet_nucleus: 9,
+  contact_binary: 10,
+  dwarf_planet: 9,
 });
 
 /**

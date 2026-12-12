@@ -57,12 +57,17 @@ if (!validateSizeWeights()) {
 // (which produces the string names) is called by chunk generation;
 // only `shapeToIndex` (which consumes the strings) is called by
 // the entity factory.
+// v0.82.0 — three more bodies (comet nucleus, contact binary, dwarf
+// planet) appended so the existing five indices never move.
 const SHAPE_TO_INDEX = Object.freeze({
   spinning_top: 0,
   cratered_potato: 1,
   rubble_pile: 2,
   elongated_potato: 3,
   craggy_rock: 4,
+  comet_nucleus: 5,
+  contact_binary: 6,
+  dwarf_planet: 7,
 });
 
 /**
@@ -73,7 +78,7 @@ const SHAPE_TO_INDEX = Object.freeze({
  * entry never produces a non-asteroid entity.
  *
  * @param {string} shape  One of SHAPE_TYPES values.
- * @returns {0|1|2|3|4}
+ * @returns {0|1|2|3|4|5|6|7}
  */
 export function shapeToIndex(shape) {
   const idx = SHAPE_TO_INDEX[shape];

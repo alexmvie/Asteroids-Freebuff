@@ -56,7 +56,23 @@ ARCHETYPES = [
     ("eros.glb", "eros.glb", "elongated_potato", "Eros (NEAR Shoemaker)"),
     ("phobos.glb", "phobos.glb", "craggy_rock", "Phobos (Mars Express)"),
     ("vesta.glb", "vesta.glb", "cratered_potato", "Vesta (Dawn)"),
+    # v0.82.0 — three more bodies for field variety. None of these three is
+    # 2.6 k-triangle preview: Ryugu-class detail with real relief.
+    ("chury.obj", None, "comet_nucleus", "67P/Churyumov-Gerasimenko (Rosetta)"),
+    ("toutatis.obj", None, "contact_binary", "4179 Toutatis (Goldstone radar)"),
+    ("ceres.glb", "ceres.glb", "dwarf_planet", "Ceres (Dawn)"),
 ]
+
+# Bodies that ship without a photographic map (comet nucleus, radar models)
+# get a synthetic dark regolith albedo instead of a photo bake. Real C-type
+# reflectance is ~0.05, so the base stays very dark.
+SYNTHETIC_ALBEDO = {
+    # Real 67P reflects ~6% of the light, but a 0.085 albedo reads as a black
+    # hole in the field. These values keep the bodies visibly rock (near the
+    # rendered brightness of the photo-mapped archetypes) without going bright.
+    "comet_nucleus": (0.135, 0.130, 0.126),
+    "contact_binary": (0.150, 0.144, 0.138),
+}
 
 # LOD triangle targets: [far, mid, close] plus an optional NEAR tier that is
 # only used when the source model is detailed enough to fill it (Bennu's
@@ -126,9 +142,17 @@ def _fbm(x, y, z, octaves=3):
 # Mesh helpers
 # ---------------------------------------------------------------------------
 def import_glb(path):
-    """Import one GLB into the current scene and return the joined mesh."""
+    """Import one GLB/OBJ into the current scene and return the joined mesh."""
     before = {o.name for o in bpy.context.scene.objects}
-    bpy.ops.import_scene.gltf(filepath=path)
+    if path.lower().endswith(".obj"):
+        bpy.ops.wm.obj_import(filepath=path)
+    else:
+        # merge_vertices welds the UV/normal seam splits, so decimation sees
+        # one closed surface instead of hundreds of face islands.
+        try:
+            bpy.ops.import_scene.gltf(filepath=path, merge_vertices=True)
+        except TypeError:
+            bpy.ops.import_scene.gltf(filepath=path)
     new = [o for o in bpy.context.scene.objects if o.name not in before and o.type == "MESH"]
     if not new:
         raise SystemExit(f"no mesh in {path}")
@@ -162,6 +186,59 @@ def normalize_unit(obj):
     me.vertices.foreach_set("co", co.reshape(-1))
     me.update()
     return obj
+
+
+def make_watertight(obj, label=""):
+    """Weld split vertices, close boundary holes, fix face winding.
+
+    The glTF importer keeps vertices split at UV/normal seams. Collapse
+    decimation then sees a pile of disconnected face islands and shrinks each
+    island on its own, which cracks the surface open along every seam (measured
+    499 boundary edges on the 10k Phobos tier). Welding first puts the seams
+    back, and the hole fill closes the few genuine gaps in the science meshes.
+    """
+    me = obj.data
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    before = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-4)
+    # Collapse decimation leaves zero-area faces. The glTF exporter drops them,
+    # which opens a new boundary edge at every one of them (measured 9 per
+    # Bennu tier) — so dissolve them here and fill what that reopens.
+    bmesh.ops.dissolve_degenerate(bm, dist=1e-5, edges=bm.edges)
+    bmesh.ops.holes_fill(bm, edges=bm.edges, sides=0)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.edges.ensure_lookup_table()
+    after = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+    bm.to_mesh(me)
+    bm.free()
+    me.update()
+
+    # Some science meshes carry open slits that no fill operator can close
+    # (the OLA Bennu model leaves ~300 unbounded edges). A voxel remesh at
+    # 0.6% of the body radius rebuilds a closed manifold shell; boulders
+    # larger than 0.6% of the radius survive it.
+    remeshed = False
+    if after:
+        bpy.context.view_layer.objects.active = obj
+        obj.select_set(True)
+        for mod in list(obj.modifiers):
+            obj.modifiers.remove(mod)
+        mod = obj.modifiers.new("remesh", "REMESH")
+        mod.mode = "VOXEL"
+        mod.voxel_size = 0.006
+        mod.use_smooth_shade = True
+        bpy.ops.object.modifier_apply(modifier=mod.name)
+        remeshed = True
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        after = sum(1 for e in bm.edges if len(e.link_faces) == 1)
+        bm.free()
+
+    if before or after or remeshed:
+        print(f"    watertight{(' ' + label) if label else ''}: {before} -> {after} boundary edges"
+              f"{' (voxel remesh)' if remeshed else ''}")
+    return after
 
 
 def warp(obj, amount, freq, nonuniform, seed_offset):
@@ -283,6 +360,64 @@ def new_image(name, w, h, is_data=False):
     return img
 
 
+def synthetic_albedo(name, w, h, base, seed=0):
+    """Dark regolith look for bodies without a photographic mosaic.
+
+    Seamless in u (the noise is sampled on a circle) so the rolled variant
+    copies stay continuous at the wrap seam.
+    """
+    yy, xx = np.mgrid[0:h, 0:w]
+    u = xx / w
+    v = yy / h
+    angle = u * 2.0 * np.pi
+    cx = np.cos(angle) * 2.2
+    cy = np.sin(angle) * 2.2
+    field = np.zeros((h, w), dtype=np.float32)
+    amp = 1.0
+    freq = 1.0
+    norm = 0.0
+    for octave in range(4):
+        field += amp * _value_noise(cx * freq, cy * freq, v * h / w * freq * 6.0 + seed)
+        norm += amp
+        amp *= 0.5
+        freq *= 2.3
+    field /= norm
+    field = (field - 0.5) * 0.55
+    px = np.empty((h, w, 4), dtype=np.float32)
+    for c in range(3):
+        px[:, :, c] = np.clip(base[c] * (1.0 + field), 0.0, 1.0)
+    px[:, :, 3] = 1.0
+    img = new_image(name, w, h)
+    img.pixels = px.reshape(-1)
+    img.pack()
+    return img
+
+
+def _value_noise(x, y, z):
+    """Vectorised smooth value noise (bilinear in x/y, linear in z)."""
+    xi = np.floor(x)
+    yi = np.floor(y)
+    zi = np.floor(z)
+    fx = x - xi
+    fy = y - yi
+    fz = z - zi
+    ux = fx * fx * (3 - 2 * fx)
+    uy = fy * fy * (3 - 2 * fy)
+    uz = fz * fz * (3 - 2 * fz)
+
+    def h(dx, dy, dz):
+        return np.modf(np.sin((xi + dx) * 12.9898 + (yi + dy) * 78.233 + (zi + dz) * 37.719) * 43758.5453)[0] % 1.0
+
+    def mix(a, b, t):
+        return a + (b - a) * t
+
+    x00 = mix(h(0, 0, 0), h(1, 0, 0), ux)
+    x10 = mix(h(0, 1, 0), h(1, 1, 0), ux)
+    x01 = mix(h(0, 0, 1), h(1, 0, 1), ux)
+    x11 = mix(h(0, 1, 1), h(1, 1, 1), ux)
+    return mix(mix(x00, x10, uy), mix(x01, x11, uy), uz)
+
+
 def bake_image(target, image, bake_type, source=None, margin=12):
     """Bake `bake_type` from `source` (selected-to-active) into `image`."""
     mat = target.data.materials[0]
@@ -370,16 +505,23 @@ def build_archetype(geo_file, albedo_file, shape, label, src_dir):
     if os.path.exists(cache):
         geo = normalize_unit(import_glb(cache))
         print(f"  geometry: {tri_count(geo)} tris (cached {os.path.basename(cache)})")
+        make_watertight(geo)
     else:
         geo = normalize_unit(import_glb(os.path.join(src_dir, geo_file)))
         print(f"  geometry: {tri_count(geo)} tris ({geo_file})")
+        # Cap FIRST, weld after. Welding an 8.9 M-vertex bmesh is the single
+        # most expensive step of the whole bake (it ran >20 min without
+        # finishing); welding the 150 k capped mesh takes seconds and the
+        # hole fill then closes the cracks the seam-split decimation left.
         if tri_count(geo) > HIGH_CAP:
             print(f"  decimating bake source -> {HIGH_CAP}")
             decimate_to(geo, HIGH_CAP)
+        make_watertight(geo, "source")
         if tri_count(geo) > NEAR_MIN_SOURCE_TRIS:
             bpy.ops.export_scene.gltf(filepath=cache, export_format="GLB", use_selection=False)
             print(f"  cached capped source -> {cache}")
     geo.name = "geo"
+    geo_mesh_tris = tri_count(geo)
     targets = list(LOD_TRIS)
     if tri_count(geo) >= NEAR_MIN_SOURCE_TRIS:
         targets.append(NEAR_TRIS)
@@ -387,9 +529,14 @@ def build_archetype(geo_file, albedo_file, shape, label, src_dir):
     # Keep the pristine high mesh as the bake/warp source.
     geo_mesh = geo.data.copy()
 
-    if albedo_file == geo_file:
-        alb = geo
-    else:
+    if tri_count(geo) > HIGH_CAP:
+        decimate_to(geo, HIGH_CAP)
+        make_watertight(geo, "capped")
+
+    # The albedo source is imported SEPARATELY, even when it is the same file:
+    # its photo UVs must stay untouched, while the geometry copy gets welded.
+    alb = None
+    if albedo_file:
         alb = normalize_unit(import_glb(os.path.join(src_dir, albedo_file)))
         alb.name = "albedo_src"
         print(f"  albedo source: {tri_count(alb)} tris ({albedo_file})")
@@ -416,6 +563,12 @@ def build_archetype(geo_file, albedo_file, shape, label, src_dir):
             m.data.materials.clear()
             m.data.materials.append(placeholder)
             tris = decimate_to(m, target)
+            make_watertight(m, f"v{vi}l{li}")
+            # A voxel remesh restores a closed shell but overshoots the target
+            # triangle budget, so trim it back and re-check.
+            if tri_count(m) > target * 1.3:
+                tris = decimate_to(m, target)
+                make_watertight(m, f"v{vi}l{li}b")
             shade_smooth(m)
             spherical_uv(m)
             m.name = f"a_{shape}_v{vi}_l{li}"
@@ -426,13 +579,18 @@ def build_archetype(geo_file, albedo_file, shape, label, src_dir):
 
     bpy.context.view_layer.update()
 
-    # ---- Albedo: one bake per archetype, then rolled copies per variant ----
-    base_albedo = new_image(f"albedo_{shape}_v0", ALBEDO_W, ALBEDO_H)
-    bake_image(variant_objs[0][1][-1], base_albedo, "DIFFUSE", source=alb)
+    # ---- Albedo: one per archetype, then rolled copies per variant ----
+    if alb is not None:
+        base_albedo = new_image(f"albedo_{shape}_v0", ALBEDO_W, ALBEDO_H)
+        bake_image(variant_objs[0][1][-1], base_albedo, "DIFFUSE", source=alb)
+        print(f"  albedo {ALBEDO_W}x{ALBEDO_H} baked from the photo mosaic")
+    else:
+        base = SYNTHETIC_ALBEDO.get(shape, (0.10, 0.10, 0.10))
+        base_albedo = synthetic_albedo(f"albedo_{shape}_v0", ALBEDO_W, ALBEDO_H, base)
+        print(f"  albedo {ALBEDO_W}x{ALBEDO_H} synthetic dark regolith (no photo map)")
     albedo_imgs = [base_albedo]
     for vi in (1, 2):
         albedo_imgs.append(roll_albedo(base_albedo, vi / 3.0, f"albedo_{shape}_v{vi}"))
-    print(f"  albedo {ALBEDO_W}x{ALBEDO_H} baked + 2 rolled variants")
 
     # ---- Normal map per variant, from the warped high mesh ----
     mats = []
@@ -442,15 +600,18 @@ def build_archetype(geo_file, albedo_file, shape, label, src_dir):
         mats.append(make_material(f"mat_{shape}_v{vi}", albedo_imgs[vi], nrm))
         print(f"  normal v{vi}: {NORMAL_SIZE}px baked")
 
-    # ---- Assign final materials, drop the bake sources ----
+    # ---- Final watertight pass, then materials, then drop the bake sources ----
+    # This is the last chance to close a hole: the exporter removes degenerate
+    # faces and splits UV seams, so anything still open here ships open.
     export_objects = []
     for vi, (vhigh, lods) in enumerate(variant_objs):
         for m in lods:
+            make_watertight(m, f"final v{vi}")
             m.data.materials.clear()
             m.data.materials.append(mats[vi])
             export_objects.append(m)
         bpy.data.objects.remove(vhigh, do_unlink=True)
-    if alb is not geo:
+    if alb is not None:
         bpy.data.objects.remove(alb, do_unlink=True)
 
     out_path = os.path.join(OUT_DIR, f"asteroid-{shape}.glb")
