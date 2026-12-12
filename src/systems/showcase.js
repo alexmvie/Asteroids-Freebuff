@@ -1,8 +1,9 @@
 import * as THREE from 'three';
-import { createAsteroidFromSpec } from '../entities/asteroid.js';
+import { createAsteroidFromSpec, applyRealisticTextures } from '../entities/asteroid.js';
 import { createShip } from '../entities/ship.js';
 import { createPowerUp } from '../entities/powerup.js';
 import { SHAPE_TYPES } from '../world/chunk-constants.js';
+import { SUN_DIRECTION } from '../scene/lighting-constants.js';
 
 // ---------------------------------------------------------------------------
 // v0.72.0 — Object-Viewer Showcase mode.
@@ -54,44 +55,92 @@ const ASTEROID_SHAPE_ORDER = [
 const POWERUP_TYPE_ORDER = ['shield', 'speed', 'energy', 'credits', 'hull', 'weapon'];
 
 // ---------------------------------------------------------------------------
-// v0.73.2 — Blender-baked asteroid GLB (branch `blender-asteroid-pipeline`).
-//
-// Loaded lazily with GLTFLoader (same pattern as powerup.js's per-type GLB
-// cache). Node/test environments get null (no browser fetch), so the entry
-// builds an empty wrapper that stays invisible; the browser path swaps in
-// the baked Cycles mesh + PBR maps once the GLB resolves.
+// v0.73.2 — Blender-baked asteroid GLBs (branch
+// `blender-asteroid-pipeline`). v0.73.4 — all 5 baked archetypes
+// (spinning top / cratered potato / rubble pile / elongated potato /
+// craggy rock), one showcase entry each, loaded lazily with
+// GLTFLoader (same pattern as powerup.js's per-type GLB cache).
+// Node/test environments get null (no browser fetch), so the entry
+// builds an empty wrapper that stays invisible; the browser path swaps
+// in the baked Cycles mesh + PBR maps once the GLB resolves.
 // ---------------------------------------------------------------------------
-const BLENDER_ASTEROID_GLB_URL = '/models/asteroid-42.glb';
+// v0.73.7 — Blender-GLB material fix applied at load (quality-loop
+// findings, "das alles sieht einfach nur falsch aus — licht, material,
+// textur"): the baked Blender maps are unusable and are REPLACED by the
+// game's proven texture sets (applyRealisticTextures from asteroid.js):
+//
+//   • NORMAL bake: the high-poly selected-to-active bake silently
+//     produced FLAT 128/128/255 maps for every icosphere archetype
+//     (byte-identical PNGs across shapes+seeds; only the capsule
+//     worked) and the GLB embedding carried garbage B-channel content
+//     (mean 146, dev 108 vs canonical ~255) that rendered as glitchy
+//     black/white banding. The 20480-tri geometry carries the macro
+//     relief itself; the game's normal maps (normalScale 1.5) add the
+//     regolith micro-shadows the accepted procedural look depends on
+//     (measured dark% 1.3 → 8.3, std 17.8 → 23.7 — matching the
+//     procedural 21.9).
+//   • ALBEDO bake: v0.73.4-era bakes landed at mean ≈162 sRGB (~0.64)
+//     — ~5× brighter than the procedural regolith AND saturating the
+//     game's ACES tonemapper (a runtime tint was useless: even 0.03
+//     still rendered at mean 63 vs the procedural 36). The pipeline now
+//     bakes at ≈55 sRGB (generate_asteroid.py v0.73.7), but the load-
+//     time texture replacement makes the baked albedo moot anyway.
+//
+// The tangent bases match because the Blender bake uses the game's
+// spherical UV convention (U = atan2(z,x)/2π+0.5, V over y-bounds), so
+// three.js computes the same tangent frame on both meshes.
+// texSet per entry: 1 carbonaceous (Bennu), 2 stony (Itokawa), 3 basalt,
+// 4 ice-rock (Eros), 5 nickel-iron — 1:1 with the archetype names.
+
+const BLENDER_ASTEROID_ENTRIES = [
+  // dist per baked extent (measured maxR from the GLB bakes): a
+  // radius-8 body at dist 24 fills ~50% of the frame; the elongated
+  // 1.6x stretch + craggy displacement reach maxR 18.1 / 14.2 and
+  // would crop at dist 24, so they frame farther out.
+  // v0.73.8 — Moon Potato (texSet: null): real LOLA lunar DEM relief
+  // displaced onto a 64k potato high-poly, decimated to ~34k tris and
+  // normal-baked high→low; it KEEPS its own baked maps (NASA moon
+  // color + tangent-space normal) instead of the game texture sets.
+  { url: '/models/asteroid-moon-potato.glb', label: 'Blender · Moon Potato (LOLA DEM)', dist: 26, texSet: null },
+  { url: '/models/asteroid-spinning_top-42.glb', label: 'Blender · Spinning Top (Bennu/Ryugu)', dist: 24, texSet: 1 },
+  { url: '/models/asteroid-cratered_potato-42.glb', label: 'Blender · Cratered Potato', dist: 30, texSet: 3 },
+  { url: '/models/asteroid-rubble_pile-42.glb', label: 'Blender · Rubble Pile (Itokawa)', dist: 24, texSet: 2 },
+  { url: '/models/asteroid-elongated_potato-42.glb', label: 'Blender · Elongated Potato (Eros)', dist: 38, texSet: 4 },
+  { url: '/models/asteroid-42.glb', label: 'Blender · Craggy Rock', dist: 32, texSet: 5 },
+];
 const _blenderGlbCache = new Map(); // url -> THREE.Group | null
 const _blenderGlbLoading = new Map(); // url -> in-flight Promise
 
 /**
- * Lazily load + normalize the Blender-baked asteroid GLB. Centers the
+ * Lazily load + normalize a Blender-baked asteroid GLB. Centers the
  * mesh on the origin (turntable axis) but keeps NATIVE scale (radius-8
  * bake → same camera framing as the procedural radius-8 showcase
  * asteroids). Tags every mesh castShadow + receiveShadow so the sun
  * shadow pass includes it (tagForShadows contract). Returns null on any
- * failure (entry stays on the empty placeholder).
+ * failure (entry stays on the empty placeholder). Per-URL cache so the
+ * five archetype GLBs are fetched at most once each.
  *
+ * @param {string} url  GLB path under /models/
+ * @param {number} texSet  1-5 game texture set applied at load
  * @returns {Promise<import('three').Group | null>}
  */
-function loadBlenderAsteroidGlb() {
-  if (_blenderGlbCache.has(BLENDER_ASTEROID_GLB_URL)) {
-    return Promise.resolve(_blenderGlbCache.get(BLENDER_ASTEROID_GLB_URL));
+function loadBlenderAsteroidGlb(url, texSet) {
+  if (_blenderGlbCache.has(url)) {
+    return Promise.resolve(_blenderGlbCache.get(url));
   }
-  if (_blenderGlbLoading.has(BLENDER_ASTEROID_GLB_URL)) {
-    return _blenderGlbLoading.get(BLENDER_ASTEROID_GLB_URL);
+  if (_blenderGlbLoading.has(url)) {
+    return _blenderGlbLoading.get(url);
   }
   const loading = (async () => {
     let GLTFLoader;
     try {
       ({ GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js'));
     } catch {
-      _blenderGlbCache.set(BLENDER_ASTEROID_GLB_URL, null);
+      _blenderGlbCache.set(url, null);
       return null;
     }
     try {
-      const gltf = await new GLTFLoader().loadAsync(BLENDER_ASTEROID_GLB_URL);
+      const gltf = await new GLTFLoader().loadAsync(url);
       const root = gltf.scene;
       if (!root) throw new Error('GLB has no scene');
       // Center on origin (turntable axis) — keep native scale.
@@ -100,23 +149,34 @@ function loadBlenderAsteroidGlb() {
       bbox.getCenter(center);
       root.position.sub(center);
       // Sun shadow pass: baked mesh casts + receives like the
-      // procedural asteroids.
+      // procedural asteroids. v0.73.7 — replace the broken baked maps
+      // with the game's proven texture set (see the applyRealistic-
+      // Textures note above). v0.73.8 — texSet === null keeps the
+      // GLB's own baked maps (moon potato keeps NASA color + baked
+      // tangent-space normal).
       root.traverse((o) => {
-        if (o.isMesh) {
-          o.castShadow = true;
-          o.receiveShadow = true;
+        if (!o.isMesh) return;
+        o.castShadow = true;
+        o.receiveShadow = true;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of mats) {
+          if (!m || texSet == null) continue;
+          applyRealisticTextures(m, texSet);
         }
       });
-      _blenderGlbCache.set(BLENDER_ASTEROID_GLB_URL, root);
+      _blenderGlbCache.set(url, root);
       return root;
-    } catch {
-      _blenderGlbCache.set(BLENDER_ASTEROID_GLB_URL, null);
+    } catch (e) {
+      // Surface load errors (null keeps the placeholder visible).
+      // eslint-disable-next-line no-console
+      console.error('[showcase] Blender GLB load failed:', url, e && e.stack ? e.stack : e);
+      _blenderGlbCache.set(url, null);
       return null;
     } finally {
-      _blenderGlbLoading.delete(BLENDER_ASTEROID_GLB_URL);
+      _blenderGlbLoading.delete(url);
     }
   })();
-  _blenderGlbLoading.set(BLENDER_ASTEROID_GLB_URL, loading);
+  _blenderGlbLoading.set(url, loading);
   return loading;
 }
 
@@ -133,6 +193,33 @@ const ORBIT_DIST_MIN = 3;
 const ORBIT_DIST_MAX = 400;
 const ORBIT_DRAG_SPEED = 0.008;       // radians per pixel
 const ORBIT_WHEEL_SPEED = 0.001;
+
+// v0.73.5 — camera-reset-on-switch toggle. Default OFF: the orbit camera
+// KEEPS its position/zoom across object switches (user: "wenn ich
+// zwischen asteroiden umschalte, hüpft die kamera immer auf ausgang.
+// sie soll aber so bleiben"). When ON, every select() re-frames to the
+// entry's default framing (the pre-v0.73.5 behavior). Persisted in
+// localStorage so the preference survives reloads. The automation
+// loop (scripts/showcase-capture.mjs) explicitly enables reset so
+// per-object captures stay identically framed regardless of the
+// user's local preference.
+const RESET_ORBIT_STORAGE_KEY = 'showcaseResetOrbitOnSwitch';
+function readResetOrbitDefault() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const v = localStorage.getItem(RESET_ORBIT_STORAGE_KEY);
+      if (v != null) return v === '1' || v === 'true';
+    }
+  } catch { /* SSR / privacy mode */ }
+  return false;
+}
+function writeResetOrbitPref(v) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(RESET_ORBIT_STORAGE_KEY, v ? '1' : '0');
+    }
+  } catch { /* SSR / privacy mode */ }
+}
 
 /**
  * Pure spherical-orbit math: camera position around a target point.
@@ -200,6 +287,19 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
   let textureIndex = 1; // 1..5 (asteroid texture sets)
   let current = null; // { dispose, update(dt), root, label }
   const visibilityBackup = new Map(); // Object3D -> original visible
+
+  // v0.73.5 — camera reset-on-switch toggle (see RESET_ORBIT_STORAGE_KEY
+  // above). `justActivated` forces ONE default framing on entry into
+  // the mode (so the first object is always framed cleanly) even when
+  // the toggle is OFF; afterwards the camera stays where the user put
+  // it unless the toggle is ON.
+  let resetOrbitOnSwitch = readResetOrbitDefault();
+  let justActivated = true;
+
+  // v0.73.5 — per-frame hook (the shading tuner panel re-applies its
+  // sun/fill/material overrides every tick so the lighting system's
+  // own update() cannot fight it). Only invoked while active.
+  let frameHook = null;
 
   // v0.73.0 — freeze the turntable. When paused, `update(dt)` skips the
   // object's own per-frame rotation (the asteroids' `spec.spin` spin)
@@ -388,15 +488,16 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     };
   };
 
-  // v0.73.2 — Blender-baked asteroid (Cycles). Loads the committed GLB
-  // lazily; until it resolves the wrapper stays an empty (invisible)
-  // group. The GLB keeps native scale (radius-8 bake → same camera
-  // framing as the procedural asteroids) and its cached resources are
-  // shared across selections, so dispose only detaches it from the
-  // scene (no geometry/material disposal of the shared cache).
-  const buildBlenderAsteroidEntry = () => ({
+  // v0.73.2 — Blender-baked asteroid (Cycles). v0.73.4 — one entry per
+  // baked archetype GLB. Loads the committed GLB lazily; until it
+  // resolves the wrapper stays an empty (invisible) group. The GLB
+  // keeps native scale (radius-8 bake → same camera framing as the
+  // procedural asteroids) and its cached resources are shared across
+  // selections, so dispose only detaches it from the scene (no
+  // geometry/material disposal of the shared cache).
+  const buildBlenderAsteroidEntry = ({ url, label, dist, texSet }) => ({
     kind: 'blender',
-    label: () => 'Asteroid · Blender Baked (Cycles)',
+    label: () => label,
     build: () => {
       const wrapper = new THREE.Group();
       wrapper.userData.showcaseEntry = true;
@@ -407,7 +508,7 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
       // next selection; GC collects the orphan), but the flag makes the
       // ordering explicit.
       let disposed = false;
-      loadBlenderAsteroidGlb().then((root) => {
+      loadBlenderAsteroidGlb(url, texSet).then((root) => {
         if (!root || disposed) return; // load failed / non-browser / gone
         // Tag the subtree so the isolation pass never hides the GLB
         // meshes on a later activate round-trip.
@@ -416,7 +517,7 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
       });
       return {
         root: wrapper,
-        dist: 24,
+        dist,
         height: 5,
         update: (dt) => { wrapper.rotation.y += dt * 0.35; }, // turntable
         dispose: () => {
@@ -428,11 +529,11 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     },
   });
 
-  // Catalogue order: 5 asteroid shapes (× current texture), the
-  // Blender-baked asteroid, player ship, pirate ship, 6 power-ups.
+  // Catalogue order: 5 asteroid shapes (× current texture), 6
+  // Blender-baked archetypes, player ship, pirate ship, 6 power-ups.
   const catalogue = [
     ...ASTEROID_SHAPE_ORDER.map((_, i) => buildAsteroidEntry(i)),
-    buildBlenderAsteroidEntry(),
+    ...BLENDER_ASTEROID_ENTRIES.map(buildBlenderAsteroidEntry),
     buildShipEntry('player'),
     buildShipEntry('pirate'),
     ...POWERUP_TYPE_ORDER.map((t) => buildPowerupEntry(t)),
@@ -471,7 +572,16 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     scene.traverse((obj) => {
       if (obj.userData?.showcaseEntry) return;
       if (obj.userData?.showcaseKeep) return;
-      if (!obj.isMesh && !obj.isPoints && !obj.isLine) return;
+      // v0.72.3 — hide LOD objects too, so the game loop's LOD.update()
+      // cannot re-visibilise children after we hide them. A hidden LOD
+      // parent overrides children's visibility regardless of per-child
+      // update().
+      if (obj.type === 'LOD') {
+        visibilityBackup.set(obj, obj.visible);
+        obj.visible = false;
+        return;
+      }
+      if (!obj.isMesh && !obj.isPoints && !obj.isLine && !obj.isSprite) return;
       // Keep the fixed space backdrop visible (starfield points, nebula
       // sphere, sun/corona meshes marked showcaseKeep).
       visibilityBackup.set(obj, obj.visible);
@@ -503,16 +613,35 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     // function in the catalogue, current.label is the snapshot string).
     current.label = entry.label();
     if (!current.root) return;
-    const dist = current.dist;
-    const height = current.height;
     // v0.72.3 — reset the orbit framing to the entry's default (so each
     // object is framed cleanly on selection), then apply. The user's
     // drag/zoom orbit is preserved for the CURRENT object until they
     // switch (switching re-frames).
-    orbit.theta = 0;
-    orbit.phi = Math.atan2(height, dist);
-    orbit.dist = dist;
-    applyOrbit();
+    //
+    // v0.73.4 — the default azimuth now faces the SUN instead of the
+    // +Z axis. The game camera looks toward -Z with the sun in front
+    // (SUN_DIRECTION (0.45, 0.15, -0.7) * SUN_DISTANCE), so in-game
+    // asteroids show their LIT side. The showcase camera at theta=0 sat
+    // at +Z — BEHIND the sun from the object's point of view — and the
+    // object viewer therefore framed the UNLIT hemisphere (measured
+    // NdotL -0.83, mean luminance 12 vs 190 with the camera on the sun
+    // side). Same scene, same lights, same shadows — only the viewing
+    // azimuth changes, so the object viewer behaves like a photo shoot
+    // lighting the subject instead of silhouetting it.
+    //
+    // v0.73.5 — the reframe is now conditional: only on the first
+    // selection after activate (`justActivated`) or when the user's
+    // reset-on-switch toggle is ON. Default (toggle OFF) keeps the
+    // camera exactly where the user left it across switches.
+    if (justActivated || resetOrbitOnSwitch) {
+      const dist = current.dist;
+      const height = current.height;
+      orbit.theta = Math.atan2(SUN_DIRECTION.x, SUN_DIRECTION.z);
+      orbit.phi = Math.atan2(height, dist);
+      orbit.dist = dist;
+      applyOrbit();
+      justActivated = false;
+    }
     updateOverlay();
   }
 
@@ -562,6 +691,9 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
   function activate() {
     if (active) return;
     active = true;
+    // v0.73.5 — force the first object's default framing on entry,
+    // regardless of the reset-on-switch toggle.
+    justActivated = true;
     hideGameObjects();
     ensureOverlay();
     if (overlay) overlay.style.display = 'block';
@@ -598,6 +730,12 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     if (!paused && current && current.update) current.update(dt);
     if (nebula && typeof nebula.update === 'function') nebula.update(camera, dt);
     if (updateLighting) updateLighting(dt, { x: 0, y: 0, z: 0 });
+    // v0.73.5 — the shading tuner panel's per-frame apply (sun/fill
+    // overrides must re-apply AFTER updateLighting, which re-derives
+    // positions/intensities from the constants every tick).
+    if (frameHook) {
+      try { frameHook(); } catch { /* panel errors must not kill the loop */ }
+    }
   }
 
   const api = {
@@ -622,6 +760,28 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     // A/B captures (SSAO off vs on on the same asteroid orientation).
     setPaused: (v) => { paused = !!v; },
     isPaused: () => paused,
+    // v0.73.5 — camera reset-on-switch toggle (default OFF = keep the
+    // user's orbit across object switches). Persisted in localStorage.
+    // Setting it ON re-frames the current object immediately.
+    getResetOrbitOnSwitch: () => resetOrbitOnSwitch,
+    setResetOrbitOnSwitch: (v) => {
+      resetOrbitOnSwitch = !!v;
+      writeResetOrbitPref(resetOrbitOnSwitch);
+      if (resetOrbitOnSwitch && current) {
+        orbit.theta = Math.atan2(SUN_DIRECTION.x, SUN_DIRECTION.z);
+        orbit.phi = Math.atan2(current.height, current.dist);
+        orbit.dist = current.dist;
+        applyOrbit();
+      }
+    },
+    // v0.73.5 — unique materials of the currently displayed object
+    // (for the shading tuner panel). Returns a fresh array each call.
+    getCurrentMaterials: () => {
+      if (!current || !current.root) return [];
+      return collectMaterials(current.root, []);
+    },
+    // v0.73.5 — per-frame hook (shading panel overrides).
+    setFrameHook: (fn) => { frameHook = typeof fn === 'function' ? fn : null; },
   };
 
   // Global keyboard: F1 toggles even when the game is running (but never
@@ -636,4 +796,27 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
   }
 
   return api;
+}
+
+/**
+ * Collect the unique materials of a THREE.Object3D subtree (meshes
+ * with array materials contribute each entry; duplicates are
+ * de-duplicated by reference). Exported for unit tests.
+ *
+ * @param {import('three').Object3D} obj
+ * @param {import('three').Material[]} [out]
+ * @returns {import('three').Material[]}
+ */
+export function collectMaterials(obj, out = []) {
+  if (!obj) return out;
+  if (obj.isMesh && obj.material) {
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const m of mats) {
+      if (m && !out.includes(m)) out.push(m);
+    }
+  }
+  if (obj.children) {
+    for (const child of obj.children) collectMaterials(child, out);
+  }
+  return out;
 }

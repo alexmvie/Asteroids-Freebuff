@@ -53,7 +53,13 @@ def main():
         page.on('console', lambda msg: print(f'CONSOLE [{msg.type}]: {msg.text}', file=sys.stderr))
         # Use domcontentloaded + a short settle instead of networkidle.
         # The game canvas renders continuously, so networkidle may never fire.
-        page.goto(args.url, wait_until='domcontentloaded', timeout=60000)
+        # v0.76.0 — `?capture=1` enables the renderer's
+        # preserveDrawingBuffer, which is OFF by default in the game (it
+        # costs a buffer copy per frame). Without it the
+        # canvas.toDataURL() grab below reads a cleared buffer and every
+        # frame comes out black.
+        capture_url = args.url + ('&' if '?' in args.url else '?') + 'capture=1'
+        page.goto(capture_url, wait_until='domcontentloaded', timeout=60000)
         time.sleep(2)
         page.wait_for_selector('canvas', timeout=10000)
 

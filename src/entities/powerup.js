@@ -85,12 +85,15 @@ const POWERUP_GLB_URLS = Object.freeze({
 
 const POWERUP_RADIUS = 1.5;
 
-/**
- * Exponential drag applied to push velocity each frame.
- * `v(t+dt) = v(t) * exp(-POWERUP_PUSH_DRAG * dt)`.
- * Exported so the AI can predict how far a pushed powerup will drift.
- */
-export const POWERUP_PUSH_DRAG = 3.0;
+// v0.75.0 — push-decay constant moved to its own module so the pure AI
+// brain can import it without pulling in this Three.js entity.
+// v0.80.0 — the bare `export { ... } from` did NOT create a local
+// binding, so `update()` threw "POWERUP_PUSH_DRAG is not defined" the
+// first time an asteroid pushed the pickup (every pushed power-up broke
+// the frame). Import it locally AND re-export it for the sim script and
+// the tests.
+import { POWERUP_PUSH_DRAG } from './powerup-constants.js';
+export { POWERUP_PUSH_DRAG };
 
 /**
  * v0.11.0 powerup type registry — selects the procedural fallback
@@ -420,6 +423,7 @@ export function createPowerUp({ scene, spec } = {}) {
   function isExpired() {
     return age >= lifetime;
   }
+
 
   function dispose() {
     scene.remove(group);

@@ -68,6 +68,17 @@
         <span class="debug-hud__label">Live chunks</span>
         <span class="debug-hud__value" data-debug="liveChunks">0</span>
       </div>
+      <!-- v0.77.0 — the two numbers the adaptive-resolution controller
+           actually drives. Kept high in the list so they stay visible
+           without scrolling. -->
+      <div class="debug-hud__row">
+        <span class="debug-hud__label">Res scale</span>
+        <span class="debug-hud__value" data-debug="renderScale">1.00</span>
+      </div>
+      <div class="debug-hud__row">
+        <span class="debug-hud__label">Pixels</span>
+        <span class="debug-hud__value" data-debug="pixels">0x0</span>
+      </div>
       <div class="debug-hud__row">
         <span class="debug-hud__label">Verts</span>
         <span class="debug-hud__value" data-debug="sceneVerts">0</span>
@@ -75,6 +86,17 @@
       <div class="debug-hud__row">
         <span class="debug-hud__label">Tris</span>
         <span class="debug-hud__value" data-debug="sceneTris">0</span>
+      </div>
+      <!-- v0.76.0 — draw calls for the whole frame (shadow pass + SSAO
+           chain + main pass). Tells you whether the field is draw-call
+           bound (batching helps) or fill-rate bound (resolution helps). -->
+      <div class="debug-hud__row">
+        <span class="debug-hud__label">Draw calls</span>
+        <span class="debug-hud__value" data-debug="drawCalls">0</span>
+      </div>
+      <div class="debug-hud__row">
+        <span class="debug-hud__label">Draw tris</span>
+        <span class="debug-hud__value" data-debug="drawnTris">0</span>
       </div>
       <div class="debug-hud__divider"></div>
       <div class="debug-hud__row">
@@ -155,6 +177,14 @@
               data-ai-tuners-column-toggle>▼</button>
       <div class="ai-tuners-column__body" data-ai-tuners-column-body>
         <div id="ai-tuners" class="ai-tuners" data-ai-tuners-root></div>
+        <!-- v0.73.5 — Shading Tuner Panel (object view). Lives in the
+             SAME right-side column as the AI Live Tuners; main.js swaps
+             visibility while the object viewer is active (shading panel
+             visible, AI tuners hidden) so it occupies exactly the spot
+             the user asked for ("im object view statt ai live tuner
+             fenster"). Not gated by AI_TUNING_ENABLED — it is a
+             rendering/iteration tool, not an AI tool. -->
+        <div id="shading-panel" class="shading-panel" data-shading-root></div>
       </div>
     </div>
     <script type="module" src="/src/main.js"></script>

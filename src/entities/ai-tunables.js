@@ -47,8 +47,16 @@ export const AI_TUNABLE_DEFAULTS = Object.freeze({
   // ------- Range -------
   /** Emergency evade distance (world units). nearestAst.dist < evadeDist → EVADE. */
   evadeDist: 10,
-  /** Powerup chase radius (world units). Beyond → ignored. */
-  powerupMaxChaseDist: 350,
+  /**
+   * Powerup chase radius (world units). Beyond → ignored.
+   * v0.74.0: raised 350 → 600. The DEMO spawner can drop a powerup
+   * anywhere in the streaming bubble (fallback up to several hundred
+   * units out); at 350 the AI ignored far drops and the powerup
+   * expired uncollected (observed in browser capture: a 446u spawn
+   * sat ignored while the AI chased asteroids). 600 covers the whole
+   * visible bubble.
+   */
+  powerupMaxChaseDist: 600,
 
   /**
    * Pirate aggression distance (world units). A pirate AI chases +

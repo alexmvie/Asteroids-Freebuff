@@ -43,6 +43,8 @@ export {
   densityAt,
   chunkHasNebula,
   sizeRadius,
+  // v0.81.0 — per-asteroid radius jitter (real size spread inside a tier).
+  radiusJitter,
   generateChunk,
   // v0.69.6 — shape-distribution SSOT (helpers; the enum + weight
   // table + validator are re-exported via the constants.js entry
@@ -51,6 +53,8 @@ export {
   pickShapeType,
   shapeToIndex,
 } from './chunks.js';
+
+export { ASTEROID_RADIUS_JITTER } from './chunks.js';
 
 // Streaming layer (added 2026): the runtime that decides which
 // chunks should be live based on the ship's position. Sits one

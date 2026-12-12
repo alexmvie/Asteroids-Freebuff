@@ -122,6 +122,18 @@ export function createDebugHud({
     if (typeof s.sceneTris === 'number') {
       setText('sceneTris', String(Math.floor(s.sceneTris)));
     }
+    if (typeof s.drawCalls === 'number') {
+      setText('drawCalls', String(Math.floor(s.drawCalls)));
+    }
+    if (typeof s.drawnTris === 'number') {
+      setText('drawnTris', String(Math.floor(s.drawnTris)));
+    }
+    if (typeof s.renderScale === 'number') {
+      setText('renderScale', s.renderScale.toFixed(2));
+    }
+    if (typeof s.pixels === 'string') {
+      setText('pixels', s.pixels);
+    }
     if (s.camera) {
       setText('camX', fmtNum(s.camera.x));
       setText('camY', fmtNum(s.camera.y));
@@ -162,7 +174,7 @@ export function createDebugHud({
     const names = [
       'fps', 'state', 'score', 'lives', 'asteroids',
       'liveChunks',
-      'sceneVerts', 'sceneTris',
+      'sceneVerts', 'sceneTris', 'drawCalls', 'drawnTris', 'renderScale', 'pixels',
       'camX', 'camY', 'camZ',
       'subjectX', 'subjectY', 'subjectZ',
       'captureState', 'captureRemaining', 'captureMode',
@@ -182,6 +194,10 @@ export function createDebugHud({
    *   liveChunks?: number,
    *   sceneVerts?: number,
    *   sceneTris?: number,
+   *   drawCalls?: number, // renderer.info.render.calls, all passes
+   *   drawnTris?: number, // renderer.info.render.triangles, all passes
+   *   renderScale?: number, // adaptive resolution scale (0.5-1.0)
+   *   pixels?: string,     // drawing-buffer size, e.g. "2560x1600"
    *   camera?: { x: number, y: number, z: number },
    *   ship?: { x: number, y: number, z: number },
    *   captureState?: string,

@@ -1,0 +1,118 @@
+{
+ "lodTris": [
+  280,
+  1100,
+  4000,
+  10000
+ ],
+ "archetypes": [
+  {
+   "shape": "spinning_top",
+   "source": "Bennu (OSIRIS-REx OLA v21)",
+   "file": "asteroid-spinning_top.glb",
+   "bytes": 3610364,
+   "variants": 3,
+   "lods": [
+    280,
+    1100,
+    4000,
+    10000
+   ],
+   "materials": 3,
+   "albedoPx": [
+    768,
+    384
+   ],
+   "normalPx": [
+    512,
+    512
+   ]
+  },
+  {
+   "shape": "rubble_pile",
+   "source": "Itokawa (Hayabusa)",
+   "file": "asteroid-rubble_pile.glb",
+   "bytes": 749384,
+   "variants": 3,
+   "lods": [
+    280,
+    1100,
+    4000
+   ],
+   "materials": 3,
+   "albedoPx": [
+    768,
+    384
+   ],
+   "normalPx": [
+    512,
+    512
+   ]
+  },
+  {
+   "shape": "elongated_potato",
+   "source": "Eros (NEAR Shoemaker)",
+   "file": "asteroid-elongated_potato.glb",
+   "bytes": 958852,
+   "variants": 3,
+   "lods": [
+    280,
+    1100,
+    4000
+   ],
+   "materials": 3,
+   "albedoPx": [
+    768,
+    384
+   ],
+   "normalPx": [
+    512,
+    512
+   ]
+  },
+  {
+   "shape": "craggy_rock",
+   "source": "Phobos (Mars Express)",
+   "file": "asteroid-craggy_rock.glb",
+   "bytes": 2922028,
+   "variants": 3,
+   "lods": [
+    280,
+    1100,
+    4000,
+    10000
+   ],
+   "materials": 3,
+   "albedoPx": [
+    768,
+    384
+   ],
+   "normalPx": [
+    512,
+    512
+   ]
+  },
+  {
+   "shape": "cratered_potato",
+   "source": "Vesta (Dawn)",
+   "file": "asteroid-cratered_potato.glb",
+   "bytes": 2819860,
+   "variants": 3,
+   "lods": [
+    280,
+    1100,
+    4000,
+    10000
+   ],
+   "materials": 3,
+   "albedoPx": [
+    768,
+    384
+   ],
+   "normalPx": [
+    512,
+    512
+   ]
+  }
+ ]
+}

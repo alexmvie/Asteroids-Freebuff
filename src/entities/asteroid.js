@@ -5,6 +5,11 @@ import { mulberry32 } from '../world/rng.js';
 // model layer owns the shape taxonomy so the entity factory stays
 // decoupled from the named-string IDs.
 import { shapeToIndex } from '../world/chunks.js';
+// v0.77.0 — shadow-caster distance (single source of truth lives with the
+// rest of the shadow tunables in the scene layer).
+import { SHADOW_CAST_DISTANCE } from '../scene/lighting-constants.js';
+// v0.79.0 — pre-baked real NASA shape models (see asteroid-models.js).
+import { buildAsteroidFromLibrary, getAsteroidModelLibrary } from './asteroid-models.js';
 
 // ---------------------------------------------------------------------------
 // Deterministic 3D value noise + fbm (fractal Brownian motion). Used to
@@ -628,6 +633,34 @@ function getRealisticRoughness(idx) {
   return tex;
 }
 
+/**
+ * v0.73.7 — apply the game's PROVEN texture set (albedo + normal +
+ * roughness + per-set albedo tint + normalScale 1.5) to an existing
+ * material. Used by the showcase's Blender-GLB loader: the baked
+ * Blender maps are broken/unusable (the DIFFUSE bake was ~5× too
+ * bright and saturates ACES; the NORMAL bake is flat/garbage for
+ * icosphere archetypes — see scripts/blender/generate_asteroid.py
+ * v0.73.7 notes), while the game's texture sets render the accepted
+ * dark regolith look on the SAME spherical-UV convention, so the
+ * tangent bases match. The Blender geometry (20480 tris) keeps its
+ * superior silhouette; the material gets the accepted game look.
+ *
+ * @param {import('three').MeshStandardMaterial} material
+ * @param {number} idx  texture set 1..5
+ * @returns {import('three').MeshStandardMaterial}
+ */
+export function applyRealisticTextures(material, idx) {
+  material.color.setHex(ALBEDO_TINT_BY_SET[idx] ?? 0xffffff);
+  material.map = getRealisticAlbedo(idx);
+  material.normalMap = getRealisticNormal(idx);
+  material.roughnessMap = getRealisticRoughness(idx);
+  material.roughness = 0.95;
+  material.metalness = 0;
+  material.normalScale.set(1.5, 1.5);
+  material.needsUpdate = true;
+  return material;
+}
+
 function getRealisticBump(idx) {
   if (bumpCache.has(idx)) return bumpCache.get(idx);
   const tex = loadTextureSafely(`/textures/realistic-${idx}-bump.png`, THREE.NoColorSpace);
@@ -772,7 +805,49 @@ function tagForShadows(mesh, { cast = true, receive = true } = {}) {
   mesh.receiveShadow = receive;
 }
 
+// v0.77.0 — shadow-caster culling.
+//
+// Every asteroid used to cast a shadow for its whole life, so the shadow
+// pass re-drew the entire streamed field (hundreds of meshes) every
+// frame, for shadows the player cannot see. The render loop now flips
+// `castShadow` off once the camera moves past `shadowCastDistance`.
+//
+// Mutable module default so the `?legacy=1` A/B measurement path can
+// restore the old behaviour (Infinity = every asteroid casts) without a
+// second code path. Production code never calls the setter.
+let shadowCastDistance = SHADOW_CAST_DISTANCE;
+
+/**
+ * Override the shadow-caster distance (world units, from the camera).
+ * `Infinity` disables the culling. Used by the A/B measurement path only.
+ * @param {number} distance
+ */
+export function setAsteroidShadowCastDistance(distance) {
+  shadowCastDistance = Number.isFinite(distance) || distance === Infinity
+    ? distance
+    : SHADOW_CAST_DISTANCE;
+}
+
+/** Set `castShadow` on every Mesh under `root` (LOD levels + rubble lobes). */
+function applyCastShadow(root, cast) {
+  root.traverse((obj) => {
+    if (obj.isMesh) obj.castShadow = cast;
+  });
+}
+
 function buildAsteroidMesh(spec) {
+  // v0.79.0 — REAL body shapes take priority once the model library is
+  // loaded: 5 public-domain NASA shape models (Bennu, Itokawa, Eros,
+  // Phobos, Vesta) x 3 variants x 3 LOD tiers, each with its real
+  // photographic albedo. The procedural builders below remain the
+  // fallback for Node tests and for a failed/absent asset load, so the
+  // entity contract is identical either way.
+  const fromLibrary = buildAsteroidFromLibrary({ lib: getAsteroidModelLibrary(), spec });
+  if (fromLibrary) {
+    fromLibrary.position.set(spec.position.x, spec.position.y, spec.position.z);
+    return fromLibrary;
+  }
+
   const rng = mulberry32(spec.seed);
   const group = new THREE.Group();
 
@@ -978,6 +1053,14 @@ export function createAsteroidFromSpec({ spec, scene } = {}) {
       if (typeof mesh.userData.ensureLodForDistance === 'function') {
         mesh.userData.ensureLodForDistance(dist);
       }
+      // v0.77.0 — flip the shadow caster flag only when it changes, so the
+      // common case is one boolean compare per asteroid per frame (the
+      // traverse below runs once per crossing, not every frame).
+      const wantCast = dist <= shadowCastDistance;
+      if (mesh.userData.castsShadow !== wantCast) {
+        mesh.userData.castsShadow = wantCast;
+        applyCastShadow(mesh, wantCast);
+      }
       lod.update(camera, 0.5);
     }
   }
@@ -1023,6 +1106,12 @@ export function createAsteroidFromSpec({ spec, scene } = {}) {
 
   function dispose() {
     scene.remove(mesh);
+    // v0.79.0 — library-backed asteroids share one geometry per
+    // (archetype, variant, LOD) and one material per archetype across
+    // the whole field. Disposing them here would break every other
+    // asteroid of that archetype and the next spawn. They live for the
+    // lifetime of the app, so the entity only detaches.
+    if (mesh.userData.sharedAssets) return;
     mesh.traverse((child) => {
       if (child.geometry) child.geometry.dispose();
       if (child.material) child.material.dispose();

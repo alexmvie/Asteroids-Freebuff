@@ -18,13 +18,19 @@ import {
 import { createInputSystem } from './systems/input.js';
 import {
   findBulletHits,
-  findShipHit,
   scoreForSize,
   findAsteroidPairs,
   resolveAsteroidCollision,
   findAsteroidPowerupIndex,
   resolveAsteroidPowerupCollision,
   findBulletShipHits,
+  findShipPairs,
+  resolveShipCollision,
+  findShipAsteroidHits,
+  resolveShipAsteroidImpact,
+  findLaserShipHits,
+  impactDamage,
+  RAM_DAMAGE_MIN_SPEED,
   SHIP_RADIUS,
   BULLET_RADIUS,
 } from './systems/collision.js';
@@ -40,6 +46,7 @@ import {
   exportAITunables,
 } from './entities/ai-tunables.js';
 import { createAiTunersPanel } from './ui/ai-tuners-panel.js';
+import { createShadingPanel } from './ui/shading-panel.js';
 import { createColumnToggle } from './ui/column-toggle.js';
 import { VERSION } from './version-constants.js';
 // __BRANCH__ + __COMMIT__ are Vite-define globals, populated from git at
@@ -56,6 +63,11 @@ import { createAiFlightDebug } from './systems/ai-flight-debug.js';
 import { createShowcase } from './systems/showcase.js';
 import { createSsaoPostprocess } from './systems/ssao.js';
 import { SSAO_ENABLED_DEFAULT } from './scene/ssao-constants.js';
+import { createAdaptiveResolution } from './systems/adaptive-resolution.js';
+import { CAPTURE_PIXEL_RATIO } from './scene/resolution-constants.js';
+import { SHADOW_LEGACY_FRUSTUM_HALF_SIZE } from './scene/lighting-constants.js';
+import { setAsteroidShadowCastDistance } from './entities/asteroid.js';
+import { loadAsteroidModels } from './entities/asteroid-models.js';
 
 // ---- Radar radius (v0.59.0 + v0.62.0) -----------------------------------
 // Multiplier on the streaming bubble radius (= CHUNK_SIZE ×
@@ -158,6 +170,8 @@ const {
   camera,
   nebula,
   nebulaDebug,
+  lighting,
+  capture,
   setChaseTarget,
   updateCamera,
   updateLighting,
@@ -185,12 +199,71 @@ const clock = new Clock();
 // pre-v0.73.0. See src/systems/ssao.js.
 const ssao = createSsaoPostprocess({ renderer, scene, camera });
 
+// ---- v0.77.0 — adaptive render resolution -------------------------------
+// Dynamic resolution scaling: the controller measures the real frame time
+// (NOT the loop's `dt`, which is clamped to 1/30s) and lowers
+// `renderer.setPixelRatio()` when frames run long, raises it again when
+// there is headroom. The canvas keeps its CSS size, so the game always
+// fills the window. The HUD is DOM and stays sharp at every scale.
+//
+// `?legacy=1` is the A/B measurement path: it pins the old fixed
+// resolution and the old 600u shadow coverage, so before/after numbers
+// come from the same build. It changes nothing else.
+// `?capture=1` / `?showcase` pin a fixed high pixel ratio instead —
+// screenshots must not depend on how fast the machine was.
+const legacyRender = typeof window !== 'undefined'
+  && new URLSearchParams(window.location.search).has('legacy');
+
+const adaptiveResolution = createAdaptiveResolution({
+  renderer,
+  enabled: !capture && !legacyRender,
+  // The SSAO composer renders into its own targets at the renderer's
+  // pixel ratio. After a scale change both must agree again.
+  onChange: () => ssao.syncResolution(),
+});
+
+if (capture) {
+  adaptiveResolution.setFixedPixelRatio(CAPTURE_PIXEL_RATIO);
+}
+
+if (legacyRender) {
+  // Restore the pre-v0.77 shadow coverage for the measurement run.
+  lighting.setShadowRange(SHADOW_LEGACY_FRUSTUM_HALF_SIZE);
+  setAsteroidShadowCastDistance(Infinity);
+}
+
+// Live perf snapshot for the A/B measurement script
+// (scripts/perf-compare.mjs). One object, mutated in place each frame —
+// no per-frame allocation.
+const perfSnapshot = {
+  mode: capture ? 'capture' : (legacyRender ? 'legacy' : 'adaptive'),
+  state: '',
+  drawCalls: 0,
+  drawnTris: 0,
+  sceneVerts: 0,
+  sceneTris: 0,
+  asteroids: 0,
+  resolution: adaptiveResolution.getState(),
+};
+if (typeof window !== 'undefined') {
+  window.__perf = perfSnapshot;
+  // Manual override for tuning: `window.RENDER_SCALE = 0.8` pins the
+  // scale, `window.RENDER_SCALE = null` returns to automatic.
+  Object.defineProperty(window, 'RENDER_SCALE', {
+    configurable: true,
+    enumerable: true,
+    get() { return adaptiveResolution.getState().scale; },
+    set(v) { adaptiveResolution.setManualScale(v); },
+  });
+}
+
 const showcase = createShowcase({ scene, camera, nebula, updateLighting, canvas: renderer.domElement });
 if (typeof window !== 'undefined') {
   window.__showcase = showcase;
   // v0.73.3 — expose the live scene for the automation/quality loop
-  // (light + material introspection from headless scripts).
-  window.__app = { scene, camera, renderer };
+  // (light + material introspection from headless scripts). v0.73.5
+  // adds `lighting` (the sun/fill light handles) for the same loop.
+  window.__app = { scene, camera, renderer, lighting };
   // URL boot: `?showcase` starts the page directly in the object viewer
   // (no game). Used by the visual iteration loop to screenshot objects.
   try {
@@ -217,6 +290,51 @@ if (typeof window !== 'undefined') {
     window.addEventListener('showcase:inactive', () => setViewToggle(false));
     setViewToggle(showcase.isActive());
   }
+
+  // v0.73.5 — Shading Tuner Panel (object view). Replaces the AI Live
+  // Tuners in the right column while the object viewer is active:
+  // live sun / fill / material / camera controls + EXTRACT JSON so the
+  // user can hand the tuned settings to the agent to hardcode. The
+  // per-frame hook re-applies the overrides AFTER updateLighting (which
+  // re-derives everything from the constants every tick). While the
+  // showcase is inactive the hook never runs — the game keeps its
+  // canonical lighting.
+  const shadingPanel = createShadingPanel({
+    lighting,
+    getMaterials: () => showcase.getCurrentMaterials(),
+    getObjectInfo: () => ({ index: showcase.getIndex(), label: showcase.getLabel() }),
+    getCameraReset: () => showcase.getResetOrbitOnSwitch(),
+    setCameraReset: (v) => showcase.setResetOrbitOnSwitch(v),
+  });
+  {
+    const root = document.querySelector('[data-shading-root]');
+    if (root) shadingPanel.mount(root);
+  }
+  showcase.setFrameHook(() => shadingPanel.applyFrame());
+
+  // Swap the right column's content: shading panel while the object
+  // viewer is active, AI live tuners otherwise. Seeded explicitly so a
+  // `?showcase` URL boot (which fires showcase:active before these
+  // listeners register) lands in the right state.
+  const syncObjectViewPanels = () => {
+    const inShowcase = showcase.isActive();
+    const shadingRoot = document.querySelector('[data-shading-root]');
+    const tunersRoot = document.querySelector('[data-ai-tuners-root]');
+    if (shadingRoot) shadingRoot.style.display = inShowcase ? '' : 'none';
+    if (tunersRoot) tunersRoot.style.display = inShowcase ? 'none' : '';
+  };
+  window.addEventListener('showcase:active', syncObjectViewPanels);
+  window.addEventListener('showcase:inactive', syncObjectViewPanels);
+  syncObjectViewPanels();
+
+  // Leak guard (v0.73.6 bugfix): leaving the object viewer must return
+  // the game to CANONICAL lighting. space-lighting's per-frame
+  // `update()` only re-derives the sun POSITION — it never resets
+  // intensity/color — so any tuned value (e.g. DIR 8.5, tint #ff0000)
+  // would otherwise persist into gameplay. Reset the panel (bag →
+  // defaults, originals restored, canonical values re-applied) on
+  // every deactivation.
+  window.addEventListener('showcase:inactive', () => shadingPanel.resetAll());
 }
 
 // ---- SSAO runtime toggle (v0.73.0) --------------------------------------
@@ -603,6 +721,17 @@ const powerupSystem = createPowerUpSystem({
   },
 });
 
+// Debug handles for the automation / tuning loop: the demo AI and the
+// power-up system on the EXISTING `window.__app` object (no new
+// global). Lets devtools / headless scripts read the AI's decision and
+// drive power-up spawns without adding gameplay code.
+if (typeof window !== 'undefined' && window.__app) {
+  window.__app.bus = bus;
+  window.__app.stateMachine = stateMachine;
+  window.__app.demoAi = demoAi;
+  window.__app.powerupSystem = powerupSystem;
+}
+
 // ---- Game state (score + energy) ---------------------------------------
 // Owned by main.js. The HUD subscribes to 'score:changed' on the bus and
 // to the ship's own 'energy:changed' events (the ship is created with
@@ -613,6 +742,45 @@ const powerupSystem = createPowerUpSystem({
 // entirely on the ship now and is reflected in the HUD via the events
 // bus — no player-side state mirror needed.
 let score = 0;
+
+// ---- v0.80.0 — impact response tunables --------------------------------
+// Shared by every ship-damage path (ram, bullet, laser) so the numbers
+// live in one place instead of being repeated inline per branch.
+//
+// `SHIP_IMPACT_COOLDOWN_S` throttles CONTACT damage only: a hull that
+// grinds along a rock is pushed out every frame but loses energy at most
+// once per 0.35 s. Without it, sliding along a big asteroid would drain a
+// full hull in a few frames.
+const SHIP_IMPACT_COOLDOWN_S = 0.35;
+const LASER_SHIP_DAMAGE = 25;
+const BULLET_SHIP_DAMAGE = 25;
+/** @type {Map<object, number>} ship → seconds until it can take contact damage */
+const shipImpactCooldowns = new Map();
+/** Ships already cut by the current laser pulse (one hit per pulse). */
+const laserShipHits = new Set();
+let lastLaserPulseId = 0;
+
+/**
+ * Damage the playable ship and handle the consequences (game over +
+ * respawn on a lethal hit). All ship-damage paths funnel through here so
+ * the hull/shield multipliers and the GAME_OVER transition exist once.
+ *
+ * @param {number} amount raw damage points
+ * @returns {boolean} true if the hit was lethal
+ */
+function applyPlayerDamage(amount) {
+  const remaining = ship.takeDamage(amount * ship.getDamageMultiplier());
+  if (ship.isDead() || remaining <= 0) {
+    stateMachine.transition(State.GAME_OVER, { finalScore: score });
+    bus.emit('game:over', { finalScore: score });
+    // Only a LETHAL hit resets the hull. A survivable hit now keeps the
+    // ship where it is and trusts the bounce to separate it (v0.80.0) —
+    // the old teleport-to-spawn on every graze hid the impact physics.
+    ship.reset({ x: 0, y: 0, z: 0 });
+    return true;
+  }
+  return false;
+}
 
 // ---- AI tuning metrics (exposed to browser automation) ------------------
 // `window._aiMetrics` is read by the hands-off capture scripts to measure
@@ -726,41 +894,144 @@ function processCollisions(dt) {
   // player + both pirates filtered for liveness + finite position.
   // cellSize=8 covers all 3x3 candidate scans for the relatively
   // small ship set (max combined radius 3u ship + 0.15u bullet).
-  function aliveShip(ai) {
-    return ai && ai.isAlive && ai.isAlive() ? ai.getShip() : null;
+  // v0.80.0 — EVERY ship is a physics body now, not only the player:
+  // player + the attract-mode NPC + the alive pirates. `shipKinds` tells
+  // the passes what a hit means:
+  //   'player' → hull energy (PLAYING only, shield-aware)
+  //   'pirate' → one HP via the PIRATE_MAX_HP map
+  //   'demo'   → bump only (the NPC has no HP model)
+  /** @type {Array<any>} */
+  const shipTargets = [];
+  /** @type {Map<object, 'player'|'pirate'|'demo'>} */
+  const shipKinds = new Map();
+  /** @type {Map<object, object>} pirate ship → its AI controller */
+  const shipPirateAi = new Map();
+  function addShipTarget(s, kind, ai = null) {
+    if (!s || !s.position || typeof s.position.x !== 'number') return;
+    if (shipKinds.has(s)) return;
+    shipTargets.push(s);
+    shipKinds.set(s, kind);
+    if (ai) shipPirateAi.set(s, ai);
   }
-  const shipTargets = [
-    ship,
-    aliveShip(pirate1),
-    aliveShip(pirate2),
-  ].filter((s) => s && s.position && typeof s.position.x === 'number');
+  addShipTarget(ship, 'player');
+  if (demoAi && typeof demoAi.getShip === 'function') addShipTarget(demoAi.getShip(), 'demo');
+  if (pirate1 && pirate1.isAlive()) addShipTarget(pirate1.getShip(), 'pirate', pirate1);
+  if (pirate2 && pirate2.isAlive()) addShipTarget(pirate2.getShip(), 'pirate', pirate2);
+
+  // Contact-damage throttle (see SHIP_IMPACT_COOLDOWN_S above). Physics
+  // push + bounce run every frame; only the DAMAGE is rate-limited.
+  for (const [s, left] of shipImpactCooldowns) {
+    const next = left - dt;
+    if (next <= 0) shipImpactCooldowns.delete(s);
+    else shipImpactCooldowns.set(s, next);
+  }
+  const canTakeImpact = (s) => !shipImpactCooldowns.has(s);
+  const startImpactCooldown = (s) => shipImpactCooldowns.set(s, SHIP_IMPACT_COOLDOWN_S);
+
   const shipHash = createSpatialHash({ cellSize: 8 });
   shipHash.rebuild(shipTargets);
 
-  // ---- Asteroid ↔ asteroid (push apart + elastic bounce) ------------
-  // O(n²) but cheap for ~300 asteroids (~45K checks, <0.1ms). Runs in
-  // EVERY non-GAME_OVER state so the AI's demo field looks dynamic.
-  // Resolved BEFORE bullet/laser checks so the new positions are
-  // settled before the destruction pass.
+  // ---- Asteroid hash: built ONCE per frame ---------------------------
+  // v0.76.0 — the pair pass now uses the broad-phase too (it was the
+  // last O(n²) sweep left: ~45K pair tests at ~300 asteroids). The old
+  // comment here argued a pre-pass hash goes stale because
+  // `resolveAsteroidCollision` mutates positions. That is true in
+  // principle but not in practice: the separation push is a fraction
+  // of a unit and the cells are 16u wide, so a pair can be missed for
+  // at most one frame, and only at a cell border. The index mapping is
+  // untouched (only positions move), so this same hash stays valid for
+  // the powerup + bullet queries further down.
   //
-  // v0.64.x: still O(n²) for this initial pass because the
-  // resolveAsteroidCollision mutates positions, so any hash built
-  // before this loop would have stale buckets. The post-resolve
-  // asteroidHash below is the broad-phase used by the subsequent
-  // bullet + ship queries.
+  // cellSize=16 covers the max-combined-radius worst case
+  // (5+5=10u asteroid↔asteroid) with comfortable safety margin —
+  // sqrt(2)*16 ≈ 22.6u diagonal reach. Rebuild is ~0.05ms at MVP scale.
+  const asteroidHash = createSpatialHash({ cellSize: 16 });
+  asteroidHash.rebuild(asteroids);
+
+  // ---- Asteroid ↔ asteroid (push apart + elastic bounce) ------------
+  // Runs in EVERY non-GAME_OVER state so the AI's demo field looks
+  // dynamic. Resolved BEFORE bullet/laser checks so the new positions
+  // are settled before the destruction pass.
   {
-    const pairs = findAsteroidPairs(asteroids);
+    const pairs = findAsteroidPairs(asteroids, { spatialHash: asteroidHash });
     for (const { i, j } of pairs) {
       resolveAsteroidCollision(asteroids[i], asteroids[j]);
     }
   }
 
-  // Post-bounce asteroidHash. ~0.05ms rebuild at MVP scale
-  // (300 inserts ≈ 0.05ms in V8). cellSize=16 covers the
-  // max-combined-radius worst case (5+5=10u asteroid↔asteroid) with
-  // comfortable safety margin — sqrt(2)*16 ≈ 22.6u diagonal reach.
-  const asteroidHash = createSpatialHash({ cellSize: 16 });
-  asteroidHash.rebuild(asteroids);
+  // ---- Ship ↔ asteroid (every ship, v0.80.0) ---------------------------
+  // Real response instead of a vanish: the hull is pushed out along the
+  // contact normal, hull and rock exchange momentum (rock mass = r³, so a
+  // large asteroid is effectively a wall), and the hull takes damage that
+  // scales with the impact speed. Contact damage is throttled; the push
+  // is not, so a ship can never end up inside a rock.
+  {
+    const impacts = findShipAsteroidHits({
+      ships: shipTargets,
+      asteroids,
+      spatialHash: asteroidHash,
+    });
+    for (const { shipIndex, asteroidIndex } of impacts) {
+      const s = shipTargets[shipIndex];
+      const a = asteroids[asteroidIndex];
+      if (!s || !a) continue;
+      const impact = resolveShipAsteroidImpact(s, a);
+      if (!impact) continue;
+      const kind = shipKinds.get(s);
+      if (kind === 'demo') continue; // attract-mode NPC: bump only, no HP
+      if (!canTakeImpact(s)) continue;
+      const damage = impactDamage(impact.closingSpeed);
+      if (damage <= 0) continue;
+      if (kind === 'player') {
+        if (state !== State.PLAYING) continue;
+        startImpactCooldown(s);
+        particles.emitExplosion(s.position, 1.6);
+        if (!s.isShielded()) applyPlayerDamage(damage);
+      } else if (kind === 'pirate') {
+        if (impact.closingSpeed < RAM_DAMAGE_MIN_SPEED) continue;
+        const ai = shipPirateAi.get(s);
+        if (!ai) continue;
+        startImpactCooldown(s);
+        particles.emitExplosion(s.position, 1.4);
+        damagePirate(ai);
+      }
+    }
+  }
+
+  // ---- Ship ↔ ship (v0.80.0) ------------------------------------------
+  // Ships are solid. The pair pass separates them by mass and exchanges
+  // momentum; a fast ram damages both hulls. Pirate ↔ pirate is a pure
+  // bump (they already shoot each other; a ram must not be a free kill)
+  // and the demo NPC only pushes.
+  {
+    const pairs = findShipPairs(shipTargets, { spatialHash: shipHash });
+    for (const { i, j } of pairs) {
+      const a = shipTargets[i];
+      const b = shipTargets[j];
+      const contact = resolveShipCollision(a, b);
+      if (!contact) continue;
+      const kindA = shipKinds.get(a);
+      const kindB = shipKinds.get(b);
+      if (kindA === 'demo' || kindB === 'demo') continue;
+      const playerShip = kindA === 'player' ? a : (kindB === 'player' ? b : null);
+      if (!playerShip) continue; // pirate ↔ pirate: bump only
+      if (contact.closingSpeed < RAM_DAMAGE_MIN_SPEED) continue;
+      if (state !== State.PLAYING) continue;
+      const other = playerShip === a ? b : a;
+      if (canTakeImpact(playerShip)) {
+        startImpactCooldown(playerShip);
+        particles.emitExplosion(playerShip.position, 1.6);
+        if (!playerShip.isShielded()) applyPlayerDamage(impactDamage(contact.closingSpeed));
+      }
+      if (shipKinds.get(other) === 'pirate' && canTakeImpact(other)) {
+        const ai = shipPirateAi.get(other);
+        if (ai) {
+          startImpactCooldown(other);
+          damagePirate(ai);
+        }
+      }
+    }
+  }
 
   // ---- Asteroid ↔ powerup (push powerup out of overlapping asteroid) --
   // Keeps the pending power-up from being buried inside an asteroid.
@@ -824,15 +1095,8 @@ function processCollisions(dt) {
         if (ship.isShielded()) {
           // Skip damage; bullet already despawned above.
         } else {
-          // Apply damage + game-over transition identical to the
-          // asteroid-hit path.
-          const dmg = 25 * ship.getDamageMultiplier();
-          const remaining = ship.takeDamage(dmg);
-          if (ship.isDead() || remaining <= 0) {
-            stateMachine.transition(State.GAME_OVER, { finalScore: score });
-            bus.emit('game:over', { finalScore: score });
-            ship.reset({ x: 0, y: 0, z: 0 });
-          }
+          particles.emitExplosion(ship.position, 1.4);
+          applyPlayerDamage(BULLET_SHIP_DAMAGE);
         }
       } else if (pirateHps.has(target)) {
         // Pirate hit. pirateHps is the SSOT for "is this a pirate";
@@ -873,6 +1137,39 @@ function processCollisions(dt) {
     }
   }
 
+  // ---- Laser ↔ ship (v0.80.0) -----------------------------------------
+  // The beam cuts hulls as well as rock. One hit per pulse per ship: the
+  // set is keyed on `laser.getPulseId()`, so a pirate parked in a held
+  // beam loses one HP per pulse instead of one HP per frame. The firer is
+  // filtered out — a beam cannot cut its own emitter.
+  {
+    const pulseId = laser.getPulseId();
+    if (pulseId !== lastLaserPulseId) {
+      lastLaserPulseId = pulseId;
+      laserShipHits.clear();
+    }
+    const beam = laser.isFiring() ? laser.getBeam() : null;
+    if (beam) {
+      const firer = powerupSystem.getActiveCollector ? powerupSystem.getActiveCollector() : null;
+      const targets = firer ? shipTargets.filter((s) => s !== firer) : shipTargets;
+      const hitIndices = findLaserShipHits({ ...beam, ships: targets });
+      for (const idx of hitIndices) {
+        const s = targets[idx];
+        if (laserShipHits.has(s)) continue;
+        laserShipHits.add(s);
+        const kind = shipKinds.get(s);
+        if (kind === 'player') {
+          if (state !== State.PLAYING || s.isShielded()) continue;
+          particles.emitExplosion(s.position, 1.4);
+          applyPlayerDamage(LASER_SHIP_DAMAGE);
+        } else if (kind === 'pirate') {
+          const ai = shipPirateAi.get(s);
+          if (ai) damagePirate(ai);
+        }
+      }
+    }
+  }
+
   if (asteroidsToRemove.size > 0) {
     bus.emit('score:changed', { score });
   }
@@ -904,51 +1201,6 @@ function processCollisions(dt) {
     }
   }
 
-  // ---- Ship ↔ asteroid (PLAYING only) --------------------------------    // v0.11.0: replaces the v0.10.x `lives -= 1` mechanic with
-    // energy-based damage. The hit cost is 25 energy points (the
-    // `ENERGY_DAMAGE` literal — defined inline here as the SINGLE
-    // source of truth on the `refine-coded-ai` branch; no trainer
-    // to lockstep with). The hull buff halves incoming damage
-    // via ship.getDamageMultiplier(). v0.61.0: shield absorbs the
-    // hit — asteroid is disposed (consumed by collision) but no
-    // damage + no GAME_OVER + no position reset.
-  if (state !== State.PLAYING) return;
-  // Re-key the asteroidHash AFTER the splice. The asteroid array is
-  // now shorter (destroyed entries removed), so any cached hash
-  // indices from before the splice would map to shifted entries.
-  // The rebuild is cheap (~0.05ms) and corrects the indices.
-  asteroidHash.rebuild(asteroids);
-  const shipHitIdx = findShipHit({ ship, asteroids, spatialHash: asteroidHash });
-  if (shipHitIdx >= 0) {
-    const a = asteroids[shipHitIdx];
-    a.dispose();
-    asteroids.splice(shipHitIdx, 1);
-    // v0.61.0 — shield absorbs the asteroid hit. The asteroid is
-    // physically consumed (a.dispose + splice), but no energy damage
-    // is applied and the player is not reset. Matches the bullet-
-    // vs-player gating above (consistent shield contract).
-    if (ship.isShielded()) {
-      // Shield is active — no damage, no reset.
-    } else {
-      // Apply ship damage using the player's current damage multiplier
-      // (hull-buff active → 0.5x). The ship emits `energy:changed` on
-      // the bus itself; the HUD's energy bar updates from that event.
-      const dmg = 25 * ship.getDamageMultiplier();
-      const remaining = ship.takeDamage(dmg);
-      if (ship.isDead() || remaining <= 0) {
-        stateMachine.transition(State.GAME_OVER, { finalScore: score });
-        bus.emit('game:over', { finalScore: score });
-        // Reset the ship so the GAME_OVER overlay shows the player at
-        // a sensible position (the camera continues to follow the
-        // ship; a dead ship at the impact point would render free-fall).
-        ship.reset({ x: 0, y: 0, z: 0 });
-      } else {
-        // Survived with energy left — pulse the player back to spawn.
-        // (v0.10.x behavior preserved.)
-        ship.reset({ x: 0, y: 0, z: 0 });
-      }
-    }
-  }
 }
 
 // ---- State-change log (dev-friendly) -----------------------------------
@@ -1196,9 +1448,11 @@ if (AI_TUNING_ENABLED) {
     };
     removeIfMounted('[data-ai-tuners-root]');
     removeIfMounted('[data-ai-debug-root]');
-    removeIfMounted('#ai-tuners-column');
+    // v0.73.5 — the AI-tuners column is KEPT: it also hosts the object-
+    // view shading panel ([data-shading-root]), which is a rendering
+    // tool, not an AI tool, and must work with AI tuning disabled.
     if (typeof console !== 'undefined') {
-      console.log('[main] AI tuning disabled (AI_TUNING_ENABLED=false) — panel + overlay + guides + AI tuners column omitted.');
+      console.log('[main] AI tuning disabled (AI_TUNING_ENABLED=false) — AI tuners panel + AI debug overlay omitted; object-view shading panel stays.');
     }
   }
 
@@ -1265,12 +1519,21 @@ function countSceneGeometry(scene) {
   return { vertices, triangles };
 }
 
+// v0.76.0 — perf counters. `tickCount` drives the throttled scene-geometry
+// scan (a full scene traversal every frame is wasted work — the counts only
+// move when asteroids stream in or split), and `sceneGeomCache` holds the
+// last scan's result so the HUD shows it between scans.
+let tickCount = 0;
+let sceneGeomCache = { vertices: 0, triangles: 0 };
+
 function tick(dt) {
+  tickCount++;
   // v0.72.0 — showcase mode short-circuits the entire game tick: no
   // input, no ship physics, no streaming, no collisions, no AI. Only
   // the showcase's own turntable/nebula/lighting update + render.
   if (showcase.isActive()) {
     showcase.update(dt);
+    renderer.info.reset();
     ssao.render();
     return;
   }
@@ -1366,10 +1629,27 @@ function tick(dt) {
     nebulaDebug.update(ship.position, (cx, cz) => densityAt(cx, cz, INITIAL_SYSTEM_SEED));
   }
 
+  // v0.76.0 — draw-call counter. `renderer.info.autoReset` is false (see
+  // src/scene.js), so `info.render.calls` ACCUMULATES across every pass in
+  // the frame: shadow pass + SSAO chain (render + GTAO + output pass) +
+  // the main pass. Reset before the first pass, read after the last one.
+  // This is the number that tells you whether the field is draw-call
+  // bound (batching helps) or fill-rate bound (resolution helps).
+  renderer.info.reset();
   ssao.render();
+  const drawCalls = renderer.info.render.calls;
+  const drawnTris = renderer.info.render.triangles;
 
-  // Compute scene rasterization cost once per frame (cheap).
-  const sceneGeom = countSceneGeometry(scene);
+  // v0.77.0 — adaptive resolution. Runs AFTER the render so the measured
+  // frame interval includes the GPU work it just queued. May call
+  // `ssao.syncResolution()`, which takes effect on the next frame.
+  const resolution = adaptiveResolution.update();
+
+  // v0.76.0 — scene geometry scan throttled to every 30 frames (≈0.5s at
+  // 60fps). It walks the whole scene graph; the result only changes when
+  // asteroids stream in/out or split, so the HUD can show a cached value.
+  if (tickCount % 30 === 0) sceneGeomCache = countSceneGeometry(scene);
+  const sceneGeom = sceneGeomCache;
 
   // ---- HUD per-frame update -----------------------------------------
   // The power-up HUD (label + draining bar + seconds remaining) is
@@ -1448,6 +1728,16 @@ function tick(dt) {
     });
   }
 
+  // v0.77.0 — keep the measurement snapshot current (same numbers the
+  // debug HUD shows, plus the resolution state).
+  perfSnapshot.state = stateMachine.getState();
+  perfSnapshot.drawCalls = drawCalls;
+  perfSnapshot.drawnTris = drawnTris;
+  perfSnapshot.sceneVerts = sceneGeom.vertices;
+  perfSnapshot.sceneTris = sceneGeom.triangles;
+  perfSnapshot.asteroids = field.getEntities().length;
+  perfSnapshot.resolution = resolution;
+
   // Push the latest diagnostic snapshot to the debug HUD. The HUD
   // throttles its DOM writes to ~12Hz internally.
   debugHud.update({
@@ -1463,6 +1753,10 @@ function tick(dt) {
     liveChunks: getActiveChunks(field.getWorld()).length,
     sceneVerts: sceneGeom.vertices,
     sceneTris: sceneGeom.triangles,
+    drawCalls,
+    drawnTris,
+    renderScale: resolution.scale,
+    pixels: `${resolution.width}x${resolution.height}`,
     camera: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
     // `ship` slot now means "subject" — the entity the camera follows.
     // See the comment above.
@@ -1496,7 +1790,12 @@ function loop() {
   tick(dt);
   requestAnimationFrame(loop);
 }
-loop();
+
+// v0.79.0 — the field is built from the pre-baked NASA shape-model library
+// (5 GLBs, ~8 MB, served locally). Wait for it before the first frame so the
+// bubble never mixes procedural and real bodies. loadAsteroidModels() never
+// rejects: on failure it resolves null and the procedural builders take over.
+loadAsteroidModels().finally(loop);
 
 // ---- Dev-friendly console banner ----------------------------------------
 console.log(

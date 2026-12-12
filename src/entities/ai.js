@@ -6,7 +6,7 @@
  *
  *   1. Is anything about to kill me?         → EVADE   (thrust perpendicular)
  *   2. Is there an attackable ship in range?→ PIRATE  (predict + steer + fire)
- *   3. Is there a powerup in range?         → COLLECT (predict + steer; coast-in)
+ *   3. Is there a powerup in range?         → COLLECT (velocity matching; v0.75.0)
  *   4. Is there an asteroid in range?       → ENGAGE  (predict + steer; fire)
  *   5. Nothing in range?                    → IDLE    (do nothing)
  *
@@ -41,16 +41,18 @@
  * `AI_TUNABLES.aggroDist` as the live fallback so the tuner panel
  * can adjust at runtime.
  *
- * What was deliberately REMOVED (and why)
- * ---------------------------------------
+ * What was deliberately REMOVED in v0.55.0 (and later re-added)
+ * -----------------------------------------------------------------
  *   - Velocity-error controller / final-approach guard → replaced by
  *     `predict + steer` + a single `POWERUP_COAST_DIST` for stationary
- *     pickups.
+ *     pickups. **Re-added in v0.75.0** as the COLLECT velocity-matching
+ *     law; the coast gate is gone again (v0.78.0).
  *   - Angular-velocity prediction (YAW_INERTIA_TAU counter-steer) →
  *     ship.js already has YAW_INERTIA_TAU; the AI doesn't need to
- *     model it.
+ *     model it. **Re-added in v0.78.0**: COLLECT damps its heading
+ *     command with the live `aiAngularVelocity`.
  *   - Adaptive closing-speed throttle → coast-in alone handles close
- *     range.
+ *     range. **Superseded** by the sqrt arrival curve + close pursuit.
  *   - Sticky powerup commitment → re-evaluating every tick fixes the
  *     "stale target" bug.
  *   - 13 of 22 AI_TUNABLES → purged.
@@ -69,15 +71,31 @@
  */
 
 import { createShip } from './ship.js';
+import { YAW_SPEED } from './ship-constants.js';
 import { AI_TUNABLES } from './ai-tunables.js';
+// v0.75.0 — the drift model for pushed pickups must match the entity's
+// decay, otherwise the intercept point races ahead of the real pickup.
+// Constant lives in its own module so the pure brain stays free of the
+// Three.js power-up entity.
+import { POWERUP_PUSH_DRAG } from './powerup-constants.js';
 
 // ------------------------------------------------------------------
 // Factory-only constants (not part of the runtime tunable surface)
 // ------------------------------------------------------------------
 
 const FACTORY_DEFAULTS = Object.freeze({
-  /** Reset the AI ship if it drifts beyond this radius from origin. */
-  resetDist: 400,
+  /**
+   * Reset the AI ship if it drifts beyond this radius from origin.
+   * v0.74.0: raised 400 → 850. The world streams around the ship
+   * wherever it flies, so the old 400u guard served no purpose beyond
+   * keeping the demo near origin — but powerups drop at asteroid-kill
+   * sites anywhere in the 600u streaming bubble (up to ~850u diagonal
+   * from the ship), and at 400 the ship was reset mid-chase, teleported
+   * back to spawn, and the powerup expired uncollected (observed in
+   * browser capture: a 476u-spawn pickup sat forever). 850 covers the
+   * whole bubble diagonal; the reset remains as a last-resort guard.
+   */
+  resetDist: 850,
   /** Spawn radius (XZ) for the initial position + on-reset placement. */
   spawnRadius: 30,
   /** Initial yaw (radians). */
@@ -92,12 +110,102 @@ const FACTORY_DEFAULTS = Object.freeze({
 });
 
 /**
- * Coast-in distance (world units) for the COLLECT behavior. When the
- * ship is closer than this to a stationary target, thrust is cut and
- * LINEAR_DRAG handles the deceleration. The single brake that
- * prevents "fly past and orbit forever" at high cruise speed.
+ * Close-range pursuit distance (v0.78.0). Inside this radius the
+ * controller aims the NOSE at the pickup instead of along the
+ * velocity-error vector. Outside it, velocity matching is the right
+ * law (it lines up a fast approach without spinning the ship).
+ *
+ * Why: the error vector points along `desiredVel − velocity`, which
+ * at orbital geometry is ~20° OUTSIDE the target bearing. With thrust
+ * on, that small outward bias balanced the centripetal demand and held
+ * a stable 7u orbit — one 772° orbit was measured live. Aiming at the
+ * target itself spirals in (sim: same state collects in 0.5 s).
  */
-const POWERUP_COAST_DIST = 5;
+const COLLECT_PURSUIT_DIST = 10;
+
+
+
+// ------------------------------------------------------------------
+// v0.75.0 — COLLECT controller: velocity matching + sqrt arrive curve
+// ------------------------------------------------------------------
+//
+// The v0.74.0 glide-path arrive (desired speed = k·d) fixed the
+// "orbit forever" bug but had three weaknesses the user still saw:
+//
+//   1. It was SLOW. The glide setpoint at 100u is 40 u/s, so a
+//      sideways pickup 100u away took ~6s (measured in
+//      scripts/sim-collect.mjs). The ship crept in.
+//   2. It braked by TURNING AWAY from the pickup and thrusting into
+//      empty space, which threw away the whole approach vector and
+//      produced the 4.97× path ratio on a behind-the-ship drop.
+//   3. It only thrust when the FACING was inside a 0.2 rad gate, so
+//      the ship coasted through every turn (the engine does nothing
+//      while the nose swings) and the velocity kept its old
+//      direction.
+//
+// The new controller asks the question a pilot asks: "which velocity
+// do I WANT here?"
+//
+//   desiredSpeed(d) = min(cruise, sqrt(2 · brakeDecel · d) + floor)
+//   desiredVel      = unit(intercept) · desiredSpeed
+//   errVel          = desiredVel − velocity
+//
+// The nose then points along `errVel` and thrust burns whenever the
+// nose is within `COLLECT_THRUST_GATE` of it. One law covers the
+// approach: far → accelerate toward the pickup; too fast → errVel points
+// backwards and the ship retro-thrusts along its own velocity vector
+// (not away from the pickup); velocity off the line → errVel points
+// sideways and the burn bends the velocity onto the line while the
+// nose is still near the target. The sqrt curve is the analytic
+// braking distance for a constant deceleration, so the ship arrives
+// fast and still stops at the pickup.
+//
+// Two special cases:
+//   - fly-through: if the current velocity already passes inside the
+//     grab radius, the ship keeps its speed and only bends the line
+//     (a dead-on pass IS the fastest grab);
+
+// Tuning knobs (module constants — deliberate, so the tuner-panel
+// key↔spec↔group invariant stays untouched):
+//   - COLLECT_CRUISE_SPEED  — cap on the approach speed far out.
+//   - COLLECT_BRAKE_DECEL   — deceleration used by the sqrt braking
+//     curve. Deliberately far below the 60 u/s² thrust: the ship has
+//     no reverse thrust, so the curve must stay reachable by coasting.
+//   - COLLECT_FLOOR_SPEED   — minimum desired speed on the approach.
+//   - COLLECT_VEL_DEADBAND  — errVel below this is "on the desired
+//     velocity": hold the line instead of chasing a tiny error.
+//   - COLLECT_THRUST_GATE   — heading gate for the burst along errVel.
+//   - COLLECT_THRUST_HYST   — deadband for the hold-the-line burst.
+//   - COLLECT_FLY_THROUGH   — pass tolerance for the no-brake rule.
+const COLLECT_CRUISE_SPEED = 140;
+// v0.78.0 — braking curve retuned 55/18 → 25/10. A 2DOF ship cannot
+// brake along its line (no reverse thrust): it has to swing the nose
+// away. 55 assumed a deceleration the ship does not have, so it entered
+// the last 20u at ~60 u/s with a 15u turn radius and overshot the grab
+// (measured live: a 280° brake-and-return loop). The flatter curve
+// arrives at ~38 u/s at 16u and still reaches cruise on long legs.
+const COLLECT_BRAKE_DECEL = 25;
+const COLLECT_FLOOR_SPEED = 10;
+const COLLECT_VEL_DEADBAND = 3;
+const COLLECT_THRUST_GATE = 0.45;
+const COLLECT_THRUST_HYST = 2;
+const COLLECT_FLY_THROUGH = 5;
+
+/**
+ * COLLECT heading loop (v0.78.0). The old bang-bang yaw (`sign(err)`
+ * past a 0.1 rad deadband) plus the ship's 0.2 s yaw inertia formed a
+ * stable limit cycle: the nose sawed ±30–40° around the target line at
+ * ~1.5 Hz, and the path wove with it. Measured in a 60 fps demo
+ * capture: 4–5 steer reversals per chase, 23–32°/s of nose travel.
+ *
+ * The controller now commands a target yaw RATE (`−err / tau`, clipped
+ * to YAW_SPEED) and turns only while the actual rate differs from it.
+ * Same aim point, no oscillation. `tau` mirrors YAW_INERTIA_TAU (0.2 s)
+ * so the heading settles in about one inertia time. The rate deadband
+ * stops single-frame chatter at steady state.
+ */
+const COLLECT_STEER_TAU = 0.18;
+const COLLECT_STEER_OMEGA_DEADBAND = 0.25;
 
 // ------------------------------------------------------------------
 // Pure math helpers
@@ -215,6 +323,48 @@ function steerTo(args, targetPos, { forceThrust = false } = {}) {
 }
 
 /**
+ * v0.74.0 — intercept prediction for the COLLECT behavior. Unlike
+ * `predictPosition` (bullet-flight horizon), this predicts where a
+ * drifting powerup will be when the SHIP arrives, using a 2-iteration
+ * fixed point on arrival time (dist / cruise speed). Stationary
+ * powerups collapse to their current position immediately.
+ */
+/**
+ * v0.75.0 — drag-corrected intercept. A pushed pickup does NOT keep
+ * its velocity: `powerup.js` decays it as v(t) = v0·e^(−k·t), so its
+ * total displacement after t seconds is v0·(1 − e^(−k·t))/k and it
+ * comes to rest at v0/k (about 5u for a 15 u/s push). The old linear
+ * extrapolation (v0·t) raced ahead of the real pickup and made the
+ * ship aim at a point the pickup never reaches.
+ *
+ * The direction is constant under scalar drag, so the closed form is a
+ * single scale factor on the velocity vector. Two fixed-point
+ * iterations on the arrival time are enough at these distances.
+ */
+export function predictCollectIntercept(target, aiPos, cruiseSpeed) {
+  if (!target || !target.pos || typeof target.pos.x !== 'number') return null;
+  const vx = (target.vel && typeof target.vel.x === 'number') ? target.vel.x : 0;
+  const vz = (target.vel && typeof target.vel.z === 'number') ? target.vel.z : 0;
+  if (vx === 0 && vz === 0) {
+    return { x: target.pos.x, z: target.pos.z };
+  }
+  const c = Math.max(cruiseSpeed, 1);
+  const k = Math.max(POWERUP_PUSH_DRAG, 1e-6);
+  let px = target.pos.x;
+  let pz = target.pos.z;
+  let t = Math.hypot(target.pos.x - aiPos.x, target.pos.z - aiPos.z) / c;
+  for (let i = 0; i < 2; i++) {
+    // (1 − e^(−k·t)) / k = seconds of constant-velocity travel that
+    // produce the same displacement as the decaying push.
+    const travelS = (1 - Math.exp(-k * t)) / k;
+    px = target.pos.x + vx * travelS;
+    pz = target.pos.z + vz * travelS;
+    t = Math.hypot(px - aiPos.x, pz - aiPos.z) / c;
+  }
+  return { x: px, z: pz };
+}
+
+/**
  * The asteroid-specific prediction helper. Calls the universal
  * `predictPosition` after extracting `pos + vel` from an
  * asteroid-like duck-typed object (must have `getPosition()` and
@@ -302,23 +452,117 @@ function pirateBehavior(snap, args) {
 }
 
 /**
- * COLLECT behavior: reachable powerup → predict + steer + coast-in.
- * Stationary powerups collapse `predictPosition` to current pos, but
- * the same code path handles a moving powerup if powerups ever drift.
+ * COLLECT behavior (v0.75.0): drag-corrected intercept + velocity
+ * matching. Builds the desired velocity (toward the intercept, speed =
+ * a sqrt braking curve capped at cruise), then points the nose along
+ * `desiredVel − velocity` and burns. A dead-on high-speed pass is kept
+ * as a fly-through grab.
  */
+/**
+ * Rate-damped yaw command for COLLECT. `err` is the heading error,
+ * `omega` the ship's live angular velocity (rad/s, same sign as yaw).
+ * Returns −1/0/+1 like `yawCommandFromError`, but stops turning once
+ * the ship rotates at the rate that will null the error, so the nose
+ * cannot overshoot into a limit cycle.
+ */
+function yawCommandFromErrorDamped(err, deadband, omega) {
+  const rate = Number.isFinite(omega) ? omega : 0;
+  if (Math.abs(err) < deadband && Math.abs(rate) < COLLECT_STEER_OMEGA_DEADBAND) return 0;
+  const desiredOmega = Math.max(
+    -YAW_SPEED,
+    Math.min(YAW_SPEED, -err / COLLECT_STEER_TAU),
+  );
+  const diff = desiredOmega - rate;
+  if (Math.abs(diff) < COLLECT_STEER_OMEGA_DEADBAND) return 0;
+  return diff > 0 ? 1 : -1;
+}
+
 function collectBehavior(snap, args) {
   if (!snap.nearestPw || snap.nearestPw.dist >= args.powerupMaxChaseDist) return null;
   const pw = snap.nearestPw;
-  const predicted = predictPosition(pw, args.aiPos, args.bulletSpeed);
-  if (!predicted) return null;
-  const dist = pw.dist;
-  const coastIn = dist < POWERUP_COAST_DIST;
-  const steer = steerTo(args, predicted, { forceThrust: false });
+  const aiVel = args.aiVel || { x: 0, z: 0 };
+  const omega = args.aiAngularVelocity || 0;
+  const target = predictCollectIntercept(pw, args.aiPos, COLLECT_CRUISE_SPEED);
+  if (!target) return null;
+
+  const dx = target.x - args.aiPos.x;
+  const dz = target.z - args.aiPos.z;
+  const dist = Math.hypot(dx, dz) || 1e-6;
+  const ux = dx / dist;
+  const uz = dz / dist;
+  const speed = Math.hypot(aiVel.x, aiVel.z);
+  const closing = aiVel.x * ux + aiVel.z * uz;
+
+  // Fly-through: if the current velocity already carries the ship
+  // through the pickup, keep the speed and only bend the line. The
+  // pass error also scales that boost (1 at a dead-on pass, 0 at the
+  // tolerance edge): a hard on/off switch made the desired velocity
+  // jump from "keep 54 u/s" to "brake to 38" when the predicted miss
+  // crossed 5u, which flipped the steer command back and forth while
+  // the nose was still 90° off (measured: 7 reversals in one grab).
+  let flyThrough = false;
+  let flyFactor = 0;
+  if (speed > 1e-6) {
+    const tc = (dx * aiVel.x + dz * aiVel.z) / (speed * speed);
+    if (tc > 0) {
+      const miss = Math.hypot(
+        target.x - (args.aiPos.x + aiVel.x * tc),
+        target.z - (args.aiPos.z + aiVel.z * tc),
+      );
+      flyThrough = miss < COLLECT_FLY_THROUGH;
+      flyFactor = Math.max(0, 1 - miss / COLLECT_FLY_THROUGH);
+    }
+  }
+
+  // Desired speed: analytic braking curve for a constant deceleration,
+  // capped at cruise, plus the continuous fly-through boost.
+  const arriveSpeed = Math.min(
+    COLLECT_CRUISE_SPEED,
+    Math.sqrt(2 * COLLECT_BRAKE_DECEL * dist) + COLLECT_FLOOR_SPEED,
+  );
+  // No cruise cap on the fly boost: a ship already closing above
+  // cruise must keep that speed on a dead-on pass instead of braking.
+  const desiredSpeed = Math.max(arriveSpeed, closing * flyFactor);
+
+  // Velocity matching: the nose points along the vector that closes
+  // the gap between the current velocity and the desired velocity.
+  const dvx = ux * desiredSpeed - aiVel.x;
+  const dvz = uz * desiredSpeed - aiVel.z;
+  const dvMag = Math.hypot(dvx, dvz);
+
+  let yaw;
+  let thrust;
+  if (dist < COLLECT_PURSUIT_DIST) {
+    // Close-range pursuit: point the nose at the pickup, not along the
+    // velocity error. The error vector leans outward in a tight turn,
+    // which can sustain a stable orbit just outside the grab gate.
+    // UNDAMPED here on purpose: tracking a pickup at 7u needs the full
+    // YAW_SPEED to keep up with the rotating bearing. The damped law
+    // settles at err/τ ≈ 2.3 rad/s, too slow — that is the orbit.
+    const err = headingError(args, target);
+    yaw = yawCommandFromError(err, args.yawDeadband);
+    thrust = Math.abs(err) < COLLECT_THRUST_GATE;
+  } else if (dvMag > COLLECT_VEL_DEADBAND) {
+    // Burn along errVel: forward to accelerate, backwards to brake,
+    // sideways to bend the velocity onto the target line.
+    const err = headingError(args, { x: args.aiPos.x + dvx, z: args.aiPos.z + dvz });
+    yaw = yawCommandFromErrorDamped(err, args.yawDeadband, omega);
+    thrust = Math.abs(err) < COLLECT_THRUST_GATE;
+  } else {
+    // On the desired velocity: hold the line, top up speed if drag bit.
+    const steer = steerTo(args, target);
+    yaw = yawCommandFromErrorDamped(steer.err, args.yawDeadband, omega);
+    thrust = closing < desiredSpeed - COLLECT_THRUST_HYST && steer.thrust;
+  }
+
   return {
-    yaw: steer.yaw,
-    thrust: !coastIn && steer.thrust,
+    yaw,
+    thrust,
     mode: 'powerup',
-    reason: `powerup ${dist.toFixed(1)}u${coastIn ? ' (coast)' : ''}`,
+    // Structured flag next to the human-readable reason, so callers and
+    // tests do not have to parse the prose.
+    flyThrough,
+    reason: `powerup ${pw.dist.toFixed(1)}u v${speed.toFixed(0)}→${desiredSpeed.toFixed(0)}${flyThrough ? ' FLY' : ''}`,
   };
 }
 
@@ -373,13 +617,20 @@ const BEHAVIORS = [
  */
 function evaluatePerception(args) {
   const nearestAst = findNearest(args.aiPos, args.asteroids || []);
-  const nearestPw = args.powerupPos
+  // v0.75.0 — numeric guard: a malformed pickup position (NaN / missing
+  // z) used to produce a NaN distance, which passes the chase-range
+  // check and leaves the ship turning forever. Treat it as absent.
+  const pwPos = args.powerupPos;
+  const pwValid = pwPos
+    && Number.isFinite(pwPos.x)
+    && Number.isFinite(pwPos.z);
+  const nearestPw = pwValid
     ? {
-        pos: args.powerupPos,
+        pos: pwPos,
         vel: args.powerupVel || { x: 0, z: 0 },
         dist: Math.hypot(
-          args.powerupPos.x - args.aiPos.x,
-          args.powerupPos.z - args.aiPos.z,
+          pwPos.x - args.aiPos.x,
+          pwPos.z - args.aiPos.z,
         ),
       }
     : null;
@@ -433,6 +684,12 @@ function evaluateFire(args) {
  * @param {object} args
  * @param {{x,y,z}} args.aiPos — required
  * @param {number} args.aiYaw  — required (radians, ship.js convention)
+ * @param {{x,z}?} args.aiVel  — optional, ship's current velocity
+ *                  (v0.74.0: the COLLECT glide controller needs it to
+ *                  compute the steering acceleration).
+ * @param {number?} args.aiAngularVelocity — optional, ship's live yaw
+ *                  rate (rad/s). COLLECT uses it to damp its heading
+ *                  command; absent = 0 (no rate damping).
  * @param {Array}  args.asteroids — required (array of duck-typed entities)
  * @param {Array?} args.ships     — optional, list of live ships (v0.56.0)
  * @param {{x,z}?} args.powerupPos — optional
@@ -446,6 +703,8 @@ function evaluateFire(args) {
 export function aiBrainTick({
   aiPos,
   aiYaw,
+  aiVel = { x: 0, z: 0 },
+  aiAngularVelocity = 0,
   asteroids,
   ships = [],
   powerupPos = null,
@@ -468,7 +727,7 @@ export function aiBrainTick({
   }
 
   const args = {
-    aiPos, aiYaw, asteroids, ships,
+    aiPos, aiYaw, aiVel, aiAngularVelocity, asteroids, ships,
     powerupPos, powerupVel,
     evadeDist, aggroDist, powerupMaxChaseDist,
     thrustHeadingGate, yawDeadband,
@@ -578,6 +837,8 @@ export function createDemoAi({
     return {
       aiPos: ship.position,
       aiYaw: ship.rotation.yaw,
+      aiVel: ship.velocity || { x: 0, z: 0 },
+      aiAngularVelocity: ship.angularVelocity || 0,
       asteroids,
       ships: getShips ? getShips() : [],
       powerupPos: getPowerupPos ? getPowerupPos() : null,
@@ -616,7 +877,10 @@ export function createDemoAi({
     if (target && target.mode === 'asteroid') {
       predictedPos = predictAsteroidPosition(nearest.item, args.aiPos, args.bulletSpeed);
     } else if (target && target.mode === 'powerup') {
-      predictedPos = predictPosition(snap.nearestPw, args.aiPos, args.bulletSpeed);
+      // The debug marker shows the ship-arrival intercept (what the
+      // controller actually aims at), not the bullet-flight prediction
+      // (which is meaningless for a chase).
+      predictedPos = predictCollectIntercept(snap.nearestPw, args.aiPos, COLLECT_CRUISE_SPEED);
     } else if (target && target.mode === 'ship') {
       predictedPos = predictShipPosition(snap.nearestShip.item, args.aiPos, args.bulletSpeed);
     }

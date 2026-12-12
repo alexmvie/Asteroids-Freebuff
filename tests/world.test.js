@@ -21,6 +21,8 @@ import {
   hashChunk,
   densityAt,
   generateChunk,
+  sizeRadius,
+  radiusJitter,
 } from '../src/world/index.js';
 
 // ---------------------------------------------------------------------------
@@ -223,6 +225,40 @@ test('generateChunk: asteroid positions are inside the chunk', () => {
   }
 });
 
+test('radiusJitter: deterministic, inside band, and spread across the field', () => {
+  // v0.81.0 — the field must not be clones: measure the actual spread of a
+  // real chunk's radii per tier.
+  const seen = new Set();
+  for (let seed = 0; seed < 200; seed++) {
+    const m = radiusJitter(seed, 1);
+    assert.equal(m, radiusJitter(seed, 1));
+    assert.ok(m >= 0.55 && m <= 1.6, `MEDIUM jitter ${m} out of band`);
+    seen.add(Math.round(m * 100));
+  }
+  // 200 draws over a 105-value band: a healthy hash lands ~90 distinct
+  // values. Anything under 60 means the multiplier is quantised too coarsely.
+  assert.ok(seen.size > 60, `jitter too coarse: only ${seen.size} distinct values`);
+  // HUGE keeps a tighter band so the landmark tier stays a landmark.
+  for (let seed = 0; seed < 50; seed++) {
+    const m = radiusJitter(seed, 3);
+    assert.ok(m >= 0.75 && m <= 1.25, `HUGE jitter ${m} out of band`);
+  }
+});
+
+test('radiusJitter: creates real size variety inside one chunk', () => {
+  const chunk = generateChunk({ cx: 3, cz: -4, systemSeed: INITIAL_SYSTEM_SEED });
+  const bySize = new Map();
+  for (const a of chunk.asteroids) {
+    if (!bySize.has(a.size)) bySize.set(a.size, []);
+    bySize.get(a.size).push(a.radius);
+  }
+  const medium = bySize.get(1) || [];
+  if (medium.length >= 2) {
+    assert.ok(Math.max(...medium) / Math.min(...medium) > 1.05,
+      'same-tier asteroids must not be identical sizes');
+  }
+});
+
 test('generateChunk: asteroid sizes are valid tiers (v0.71.0 — added HUGE tier 3)', () => {
   for (let i = 0; i < 5; i++) {
     const chunk = generateChunk({ cx: i, cz: i, systemSeed: INITIAL_SYSTEM_SEED });
@@ -231,10 +267,17 @@ test('generateChunk: asteroid sizes are valid tiers (v0.71.0 — added HUGE tier
       // to add the HUGE tier (radius 30, 10× SHIP_RADIUS).
       assert.ok(a.size >= 0 && a.size <= 3, `bad size: ${a.size}`);
       const r = a.radius;
-      assert.ok(r === 8 || r === 4 || r === 2 || r === 30, `bad radius: ${r}`);
-      // Radius must match sizeRadius(size) for that tier.
-      const expectedR = { 0: 8, 1: 4, 2: 2, 3: 30 }[a.size];
-      assert.equal(r, expectedR, `radius-size mismatch for size ${a.size}: r=${r}, expected ${expectedR}`);
+      // v0.81.0 — radius = tier base x deterministic per-asteroid jitter
+      // (0.55..1.6 for the normal tiers, 0.75..1.25 for HUGE), so one
+      // tier spans a size continuum instead of one fixed value.
+      const base = { 0: 8, 1: 4, 2: 2, 3: 30 }[a.size];
+      const min = base * (a.size === 3 ? 0.75 : 0.55);
+      const max = base * (a.size === 3 ? 1.25 : 1.6);
+      assert.ok(r >= min && r <= max,
+        `radius ${r} outside tier ${a.size} band [${min}, ${max}]`);
+      assert.equal(r, sizeRadius(a.size) * radiusJitter(a.seed, a.size),
+        `radius not reproducible from sizeRadius x radiusJitter for size ${a.size}`);
+      assert.ok(radiusJitter(a.seed, a.size) >= 0.5 && radiusJitter(a.seed, a.size) <= 1.6);
     }
   }
 });

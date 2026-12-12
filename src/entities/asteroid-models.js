@@ -1,0 +1,288 @@
+import * as THREE from 'three';
+
+// ---------------------------------------------------------------------------
+// v0.79.0 — Real NASA shape-model library for the asteroid field.
+//
+// The procedural shapes (noise-displaced icospheres / capsules) never read as
+// real rock: noise gives blobs, not the boulder-strewn, crater-pocked
+// silhouettes that OSIRIS-REx, Hayabusa, NEAR, Dawn and Mars Express actually
+// photographed.
+//
+// The assets are baked offline by `scripts/blender/build_asteroid_library.py`
+// from public-domain NASA shape models (see CREDITS.md), each with its REAL
+// photographic albedo and, where the source ships one, a real normal map:
+//
+//   spinning_top      <- Bennu      (OSIRIS-REx OLA v21)
+//   rubble_pile       <- Itokawa    (Hayabusa)
+//   elongated_potato  <- Eros       (NEAR Shoemaker)
+//   craggy_rock       <- Phobos     (Mars Express)
+//   cratered_potato   <- Vesta      (Dawn FC HAMO)
+//
+// v0.81.0 — every archetype ships 3 shape variants x 3 LOD tiers (280 /
+// 1100 / 4000 triangles), plus a 4th NEAR tier (10 000 triangles) where the
+// source model can fill it (Bennu's 17.9 M-triangle OLA model, Phobos,
+// Vesta). Every variant owns its material: its own photographic albedo
+// (the real mosaic rolled by a third of a turn) and its own normal map
+// baked from the high-poly mesh — so the texture no longer repeats per
+// variant. Geometry + material are shared across the whole field, so a
+// 300-asteroid bubble costs 12 geometries per archetype instead of 300
+// displaced meshes.
+// ---------------------------------------------------------------------------
+
+/** Shapes, in the order their GLBs are loaded. */
+export const MODEL_SHAPES = Object.freeze([
+  'spinning_top',
+  'rubble_pile',
+  'elongated_potato',
+  'craggy_rock',
+  'cratered_potato',
+]);
+
+/**
+ * LOD switch distances in GLB order: `lods[0]` is the coarsest tier
+ * (l0, ~280 tris) and the last entry the finest.
+ *
+ * v0.81.0 — a fourth, NEAR tier (~10k tris, decimated straight from the
+ * source photogrammetry, so the real Bennu boulder field is geometry now)
+ * switches in at 10u. A radius-4 body at 10u fills a large part of the
+ * screen, which is where boulders have to hold up.
+ */
+export const MODEL_LOD_DISTANCES = Object.freeze([100, 30, 10, 0]);
+
+/**
+ * Switch distances for a model that has `count` LOD tiers. The finest
+ * tier is always at 0, so the table is right-aligned.
+ *
+ * @param {number} count 1..4
+ * @returns {number[]}
+ */
+export function lodDistancesFor(count) {
+  // 3-tier archetypes keep the original far/mid/close ladder; the NEAR tier
+  // is inserted at 10u only when a 4th mesh exists.
+  if (count >= 4) return [100, 30, 10, 0];
+  if (count === 3) return [100, 30, 0];
+  if (count === 2) return [100, 0];
+  return [0];
+}
+
+/** Unit-radius geometry scale per variant is baked in; this is the jitter. */
+const SCALE_JITTER = 0.14;
+
+let library = null;
+let loadPromise = null;
+
+/**
+ * Deterministic 32-bit hash of an asteroid seed. Used to pick archetype,
+ * variant and per-instance tilt — all three must be stable across reloads
+ * and across LOD builds, so this never uses Math.random().
+ *
+ * @param {number} seed
+ * @returns {number} unsigned 32-bit
+ */
+export function hashAsteroidSeed(seed) {
+  let h = (Math.imul(seed | 0, 0x9e3779b1) >>> 0);
+  h ^= h >>> 15;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h ^= h >>> 13;
+  return h >>> 0;
+}
+
+/**
+ * Parse one loaded GLB scene into `{ shape, variants }`.
+ * Mesh names follow `a_<shape>_v<variant>_l<lod>`; l0 = far, last = near
+ * (the order the Blender bake exports them in).
+ *
+ * v0.81.0 — every variant carries its OWN material. The bake now gives
+ * each variant a distinct photographic albedo (a rolled, re-toned copy of
+ * the real mosaic) plus its own baked normal map, so a field of 300 rocks
+ * no longer shows one repeated texture per archetype.
+ *
+ * @param {string} shape
+ * @param {import('three').Object3D} root
+ * @returns {{ shape: string, variants: Array<{ lods: import('three').BufferGeometry[], material: any }> } | null}
+ */
+export function parseAsteroidModelScene(shape, root) {
+  const byName = new Map();
+  root.traverse((obj) => {
+    if (!obj.isMesh || !obj.geometry) return;
+    const m = /^a_.+_v(\d+)_l(\d+)$/.exec(obj.name);
+    if (!m) return;
+    byName.set(`${m[1]}:${m[2]}`, { geometry: obj.geometry, material: obj.material });
+  });
+  if (byName.size === 0) return null;
+
+  const variants = [];
+  for (let v = 0; byName.has(`${v}:0`); v++) {
+    const lods = [];
+    for (let l = 0; l < 4; l++) {
+      const entry = byName.get(`${v}:${l}`);
+      if (!entry) break;
+      lods.push(entry.geometry);
+    }
+    if (lods.length === 0) break;
+    // The finest tier present carries the (only) per-variant material.
+    const materialEntry = byName.get(`${v}:${lods.length - 1}`) || byName.get(`${v}:0`);
+    variants.push({ lods, material: materialEntry.material });
+  }
+  if (variants.length === 0) return null;
+  return { shape, variants };
+}
+
+/**
+ * Load every archetype GLB once. Never rejects: on any failure (Node tests,
+ * missing files, no WebGL context) it resolves to `null` and the asteroid
+ * entity falls back to the procedural builders.
+ *
+ * @param {{ baseUrl?: string, shapes?: string[] }} [opts]
+ * @returns {Promise<{ archetypes: Array<object> } | null>}
+ */
+export function loadAsteroidModels({ baseUrl = '/models/asteroids', shapes = MODEL_SHAPES } = {}) {
+  if (library) return Promise.resolve(library);
+  if (loadPromise) return loadPromise;
+  loadPromise = (async () => {
+    try {
+      const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
+      const loader = new GLTFLoader();
+      const archetypes = [];
+      for (const shape of shapes) {
+        const gltf = await loader.loadAsync(`${baseUrl}/asteroid-${shape}.glb`);
+        const parsed = parseAsteroidModelScene(shape, gltf.scene);
+        if (!parsed) {
+          console.warn(`[asteroid-models] no meshes in ${shape}.glb — skipping`);
+          continue;
+        }
+        // Matte regolith, physically dark. The photographic albedo already
+        // carries the real reflectance, so the tint stays white (the
+        // procedural path's ALBEDO_TINT_BY_SET correction does not apply).
+        for (const variant of parsed.variants) {
+          const mat = variant.material;
+          if (!mat || !mat.isMeshStandardMaterial) continue;
+          mat.color.setHex(0xffffff);
+          mat.metalness = 0;
+          mat.roughness = Math.min(1, Math.max(0.82, mat.roughness));
+          // v0.81.0 — normal maps are BACK. v0.79.1 dropped the source
+          // maps because they were baked for the ORIGINAL undecimated
+          // mesh and no longer matched after decimation (bodies went
+          // black). The bake now produces its own tangent-space map from
+          // the source photogrammetry onto the FINAL mesh UVs, so the
+          // tangent basis is correct by construction.
+          if (mat.normalMap) {
+            mat.normalMap.colorSpace = THREE.NoColorSpace;
+            mat.normalScale.set(1, 1);
+          }
+          mat.flatShading = false;
+          mat.needsUpdate = true;
+        }
+        archetypes.push(parsed);
+      }
+      if (archetypes.length === 0) return null;
+      library = { archetypes };
+      console.info(`[asteroid-models] loaded ${archetypes.length} NASA archetypes`);
+      return library;
+    } catch (err) {
+      console.warn('[asteroid-models] library unavailable, using procedural shapes:', err?.message);
+      return null;
+    }
+  })();
+  return loadPromise;
+}
+
+/** Synchronous accessor for the loaded library (null until loaded). */
+export function getAsteroidModelLibrary() {
+  return library;
+}
+
+/** Test/SSR hook: drop the cached library and in-flight promise. */
+export function resetAsteroidModelLibrary() {
+  library = null;
+  loadPromise = null;
+}
+
+/**
+ * Pick a deterministic variant (with its unit-radius LOD geometries) plus
+ * per-instance jitter for one asteroid spec.
+ *
+ * @param {{ archetypes: Array<object> }} lib
+ * @param {{ seed: number }} spec
+ * @returns {{ archetype: object, lods: import('three').BufferGeometry[], jitter: { sx: number, sy: number, sz: number, tilt: import('three').Quaternion } } | null}
+ */
+export function pickAsteroidVariant(lib, spec) {
+  if (!lib || !lib.archetypes || lib.archetypes.length === 0) return null;
+  const h = hashAsteroidSeed(spec.seed);
+  // `spec.shape` is the data-model's shape taxonomy (SHAPE_TYPES) and maps
+  // 1:1 onto an archetype, so the showcase labels and the chunk generator's
+  // shape weights stay truthful. The hash is the fallback for specs without
+  // a shape field (legacy fixtures, split children).
+  const archetype = (spec.shape && lib.archetypes.find((a) => a.shape === spec.shape))
+    || lib.archetypes[h % lib.archetypes.length];
+  if (!archetype || archetype.variants.length === 0) return null;
+  const variant = archetype.variants[(h >>> 8) % archetype.variants.length];
+  // v0.81.0 — one material per variant (own albedo + own normal map).
+  const lods = Array.isArray(variant) ? variant : variant.lods;
+  const material = variant && variant.material ? variant.material : archetype.material;
+
+  // Non-uniform stretch + a random tilt so 300 asteroids do not all show the
+  // same face of the same body. Deterministic per seed.
+  const j1 = ((h >>> 12) & 0xff) / 255;
+  const j2 = ((h >>> 20) & 0xff) / 255;
+  const axis = new THREE.Vector3(
+    (((h >>> 4) & 0xff) / 255) - 0.5,
+    (((h >>> 16) & 0xff) / 255) - 0.5,
+    (((h >>> 24) & 0xff) / 255) - 0.5,
+  );
+  if (axis.lengthSq() < 1e-6) axis.set(0, 1, 0);
+  axis.normalize();
+  const tilt = new THREE.Quaternion().setFromAxisAngle(axis, j1 * Math.PI * 2);
+
+  return {
+    archetype,
+    material,
+    lods,
+    jitter: {
+      sx: 1 + (j1 - 0.5) * SCALE_JITTER,
+      sy: 1 + (j2 - 0.5) * SCALE_JITTER,
+      sz: 1 + (j1 * 0.5 + j2 * 0.5 - 0.5) * SCALE_JITTER,
+      tilt,
+    },
+  };
+}
+
+/**
+ * Build the `THREE.Group` + `THREE.LOD` for one spec from the library.
+ * Returns null when the library is missing/empty (caller falls back).
+ *
+ * @param {{ lib?: object, spec: object }} opts
+ * @returns {import('three').Group | null}
+ */
+export function buildAsteroidFromLibrary({ lib = library, spec } = {}) {
+  const picked = pickAsteroidVariant(lib, spec);
+  if (!picked) return null;
+
+  const group = new THREE.Group();
+  const lod = new THREE.LOD();
+  const distances = lodDistancesFor(picked.lods.length);
+  const meshes = picked.lods.map((geometry, i) => {
+    const mesh = new THREE.Mesh(geometry, picked.material || picked.archetype.material);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    lod.addLevel(mesh, distances[i] ?? 0);
+    return mesh;
+  });
+
+  // Geometry is unit radius, so the parent's scale carries the real size.
+  const r = spec.radius;
+  group.scale.set(r * picked.jitter.sx, r * picked.jitter.sy, r * picked.jitter.sz);
+  // Tilt the body itself: `update()` drives the outer group's spin/orientation.
+  lod.quaternion.copy(picked.jitter.tilt);
+
+  group.add(lod);
+  group.userData.lod = lod;
+  group.userData.meshes = meshes;
+  // The whole field shares these geometries + the archetype material, so
+  // dispose() must not release them.
+  group.userData.sharedAssets = true;
+  group.userData.ensureLodForDistance = () => {};
+  group.userData.ensureAllLodLevels = () => {};
+
+  return group;
+}

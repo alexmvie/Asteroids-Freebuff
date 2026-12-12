@@ -62,10 +62,29 @@ export const SCORE_BY_SIZE = Object.freeze({
  * @returns {boolean}
  */
 export function spheresOverlap(a, b) {
-  const dx = a.x - b.x;
-  const dy = a.y - b.y;
-  const dz = a.z - b.z;
-  const r = a.r + b.r;
+  return overlapXYZ(a.x, a.y, a.z, a.r, b.x, b.y, b.z, b.r);
+}
+
+/**
+ * Allocation-free core of `spheresOverlap`. Every call site inside a
+ * per-frame loop passes scalars, so no `{x,y,z,r}` object literal is
+ * created and thrown away.
+ *
+ * v0.76.0 — why this exists: the asteroid↔asteroid pair sweep used to
+ * build two object literals per tested pair. At ~300 asteroids that is
+ * ~45K pairs → ~90K short-lived objects per frame, ~5.4M per second at
+ * 60fps. That is not a throughput cost, it is GC pressure, which shows
+ * up as frame stutter. Numbers in, boolean out.
+ *
+ * @param {number} ax @param {number} ay @param {number} az @param {number} ar
+ * @param {number} bx @param {number} by @param {number} bz @param {number} br
+ * @returns {boolean}
+ */
+function overlapXYZ(ax, ay, az, ar, bx, by, bz, br) {
+  const dx = ax - bx;
+  const dy = ay - by;
+  const dz = az - bz;
+  const r = ar + br;
   return dx * dx + dy * dy + dz * dz < r * r;
 }
 
@@ -82,20 +101,33 @@ export function spheresOverlap(a, b) {
  * @returns {number}
  */
 function distSqToSegment2D(p, a, b) {
-  const dx = b.x - a.x;
-  const dz = b.z - a.z;
+  return distSqToSegmentXZ(p.x, p.z, a.x, a.z, b.x, b.z);
+}
+
+/**
+ * Allocation-free core of `distSqToSegment2D`. The bullet loops call this
+ * once per candidate asteroid per bullet, so the previous `{x, z}` literals
+ * (three objects per call) were pure garbage on the hottest path of the
+ * frame. Numbers in, number out.
+ *
+ * @param {number} px @param {number} pz point
+ * @param {number} ax @param {number} az segment start
+ * @param {number} bx @param {number} bz segment end
+ * @returns {number} squared distance from the point to the segment
+ */
+export function distSqToSegmentXZ(px, pz, ax, az, bx, bz) {
+  const dx = bx - ax;
+  const dz = bz - az;
   const lenSq = dx * dx + dz * dz;
   if (lenSq === 0) {
-    const ddx = p.x - a.x;
-    const ddz = p.z - a.z;
+    const ddx = px - ax;
+    const ddz = pz - az;
     return ddx * ddx + ddz * ddz;
   }
-  let t = ((p.x - a.x) * dx + (p.z - a.z) * dz) / lenSq;
-  t = Math.max(0, Math.min(1, t));
-  const projX = a.x + t * dx;
-  const projZ = a.z + t * dz;
-  const ddx = p.x - projX;
-  const ddz = p.z - projZ;
+  let t = ((px - ax) * dx + (pz - az) * dz) / lenSq;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const ddx = px - (ax + t * dx);
+  const ddz = pz - (az + t * dz);
   return ddx * ddx + ddz * ddz;
 }
 
@@ -157,19 +189,12 @@ export function findBulletHits({
         const a = cand.entity;
         const ap = a.getPosition();
         const ar = a.getRadius();
-        if (spheresOverlap(
-          { x: bp.x, y: bp.y, z: bp.z, r: bulletRadius },
-          { x: ap.x, y: ap.y, z: ap.z, r: ar },
-        )) {
+        if (overlapXYZ(bp.x, bp.y, bp.z, bulletRadius, ap.x, ap.y, ap.z, ar)) {
           hits.push({ bulletIndex, asteroidIndex: cand.index });
           break; // one bullet → one asteroid
         }
         if (useSwept) {
-          const distSq = distSqToSegment2D(
-            { x: ap.x, z: ap.z },
-            { x: prevX, z: prevZ },
-            { x: bp.x, z: bp.z },
-          );
+          const distSq = distSqToSegmentXZ(ap.x, ap.z, prevX, prevZ, bp.x, bp.z);
           const combinedR = bulletRadius + ar;
           if (distSq < combinedR * combinedR) {
             hits.push({ bulletIndex, asteroidIndex: cand.index });
@@ -185,10 +210,7 @@ export function findBulletHits({
       const ap = a.getPosition();
       const ar = a.getRadius();
       // Discrete check first (handles slow/stationary bullets).
-      if (spheresOverlap(
-        { x: bp.x, y: bp.y, z: bp.z, r: bulletRadius },
-        { x: ap.x, y: ap.y, z: ap.z, r: ar },
-      )) {
+      if (overlapXYZ(bp.x, bp.y, bp.z, bulletRadius, ap.x, ap.y, ap.z, ar)) {
         hits.push({ bulletIndex, asteroidIndex: i });
         break; // one bullet → one asteroid
       }
@@ -245,10 +267,7 @@ export function findAsteroidPairs(asteroids, opts = {}) {
         const b = cand.entity;
         const bp = b.getPosition();
         const br = b.getRadius();
-        if (spheresOverlap(
-          { x: ap.x, y: ap.y, z: ap.z, r: ar },
-          { x: bp.x, y: bp.y, z: bp.z, r: br },
-        )) {
+        if (overlapXYZ(ap.x, ap.y, ap.z, ar, bp.x, bp.y, bp.z, br)) {
           pairs.push({ i, j: cand.index });
         }
       }
@@ -266,10 +285,8 @@ export function findAsteroidPairs(asteroids, opts = {}) {
     const ar = a.getRadius();
     for (let j = i + 1; j < asteroids.length; j++) {
       const b = asteroids[j];
-      if (spheresOverlap(
-        { x: ap.x, y: ap.y, z: ap.z, r: ar },
-        { x: b.getPosition().x, y: b.getPosition().y, z: b.getPosition().z, r: b.getRadius() },
-      )) {
+      const bp = b.getPosition();
+      if (overlapXYZ(ap.x, ap.y, ap.z, ar, bp.x, bp.y, bp.z, b.getRadius())) {
         pairs.push({ i, j });
       }
     }
@@ -366,10 +383,7 @@ export function findAsteroidPowerupIndex({ asteroids, powerup, spatialHash = nul
       const cand = candidates[c];
       const a = cand.entity;
       const ap = a.getPosition();
-      if (spheresOverlap(
-        { x: ap.x, y: ap.y, z: ap.z, r: a.getRadius() },
-        { x: pp.x, y: pp.y, z: pp.z, r: pr },
-      )) {
+      if (overlapXYZ(ap.x, ap.y, ap.z, a.getRadius(), pp.x, pp.y, pp.z, pr)) {
         return cand.index;
       }
     }
@@ -379,10 +393,7 @@ export function findAsteroidPowerupIndex({ asteroids, powerup, spatialHash = nul
   for (let i = 0; i < asteroids.length; i++) {
     const a = asteroids[i];
     const ap = a.getPosition();
-    if (spheresOverlap(
-      { x: ap.x, y: ap.y, z: ap.z, r: a.getRadius() },
-      { x: pp.x, y: pp.y, z: pp.z, r: pr },
-    )) {
+    if (overlapXYZ(ap.x, ap.y, ap.z, a.getRadius(), pp.x, pp.y, pp.z, pr)) {
       return i;
     }
   }
@@ -461,10 +472,7 @@ export function findShipHit({ ship, asteroids, shipRadius = SHIP_RADIUS, spatial
       const cand = candidates[c];
       const a = cand.entity;
       const ap = a.getPosition();
-      if (spheresOverlap(
-        { x: sp.x, y: sp.y, z: sp.z, r: shipRadius },
-        { x: ap.x, y: ap.y, z: ap.z, r: a.getRadius() },
-      )) {
+      if (overlapXYZ(sp.x, sp.y, sp.z, shipRadius, ap.x, ap.y, ap.z, a.getRadius())) {
         return cand.index;
       }
     }
@@ -474,10 +482,7 @@ export function findShipHit({ ship, asteroids, shipRadius = SHIP_RADIUS, spatial
   for (let i = 0; i < asteroids.length; i++) {
     const a = asteroids[i];
     const ap = a.getPosition();
-    if (spheresOverlap(
-      { x: sp.x, y: sp.y, z: sp.z, r: shipRadius },
-      { x: ap.x, y: ap.y, z: ap.z, r: a.getRadius() },
-    )) {
+    if (overlapXYZ(sp.x, sp.y, sp.z, shipRadius, ap.x, ap.y, ap.z, a.getRadius())) {
       return i;
     }
   }
@@ -549,19 +554,12 @@ export function findBulletShipHits({
         if (!s || !s.position) continue;
         const sp = s.position;
         if (typeof sp.x !== 'number' || typeof sp.z !== 'number') continue;
-        if (spheresOverlap(
-          { x: bp.x, y: bp.y, z: bp.z, r: bulletRadius },
-          { x: sp.x, y: sp.y, z: sp.z, r: shipRadius },
-        )) {
+        if (overlapXYZ(bp.x, bp.y, bp.z, bulletRadius, sp.x, sp.y, sp.z, shipRadius)) {
           hits.push({ bulletIndex, shipIndex: cand.index });
           break;
         }
         if (useSwept) {
-          const distSq = distSqToSegment2D(
-            { x: sp.x, z: sp.z },
-            { x: prevX, z: prevZ },
-            { x: bp.x, z: bp.z },
-          );
+          const distSq = distSqToSegmentXZ(sp.x, sp.z, prevX, prevZ, bp.x, bp.z);
           const combinedR = bulletRadius + shipRadius;
           if (distSq < combinedR * combinedR) {
             hits.push({ bulletIndex, shipIndex: cand.index });
@@ -578,10 +576,7 @@ export function findBulletShipHits({
       const sp = s.position;
       if (typeof sp.x !== 'number' || typeof sp.z !== 'number') continue;
       // Discrete check first (handles slow/stationary bullets).
-      if (spheresOverlap(
-        { x: bp.x, y: bp.y, z: bp.z, r: bulletRadius },
-        { x: sp.x, y: sp.y, z: sp.z, r: shipRadius },
-      )) {
+      if (overlapXYZ(bp.x, bp.y, bp.z, bulletRadius, sp.x, sp.y, sp.z, shipRadius)) {
         hits.push({ bulletIndex, shipIndex: i });
         break;
       }
@@ -601,4 +596,382 @@ export function findBulletShipHits({
     }
   });
   return hits;
+}
+
+// ---- v0.80.0 — physical response (ship ↔ ship, ship ↔ asteroid) --------
+//
+// Before this section the layer only DETECTED ship hits: the player lost
+// energy, the asteroid was deleted and the hull teleported back to the
+// spawn. Ships flew through each other and pirates flew through rocks.
+// This section adds the missing RESPONSE: mass-weighted separation plus a
+// momentum exchange along the contact normal, so a hit pushes both bodies
+// apart instead of one of them vanishing.
+//
+// All functions are pure and allocation-free in the hot path. Positions
+// and velocities are the live objects the entities expose, so the
+// response is written straight into the entities. The caller decides the
+// consequences (energy, HP, game over).
+
+/** Restitution (bounciness) of a ship ↔ ship contact. */
+export const SHIP_SHIP_RESTITUTION = 0.6;
+/** Restitution of a ship ↔ asteroid contact. Rock is not springy. */
+export const SHIP_ASTEROID_RESTITUTION = 0.35;
+/** Hull damage per unit of impact speed (u/s). */
+export const IMPACT_DAMAGE_PER_SPEED = 0.55;
+export const IMPACT_DAMAGE_MIN = 8;
+export const IMPACT_DAMAGE_MAX = 60;
+/** Slowest ram that still counts as a damaging ram (u/s). */
+export const RAM_DAMAGE_MIN_SPEED = 25;
+
+/**
+ * Collision radius of a ship-shaped body. Ships carry no radius of
+ * their own (their visual is a hierarchy of meshes), so the caller's
+ * default is used unless the entity exposes one.
+ *
+ * @param {any} ship
+ * @param {number} fallback
+ * @returns {number}
+ */
+function shipRadiusOf(ship, fallback) {
+  if (!ship) return fallback;
+  const r = ship.collisionRadius ?? ship.radius;
+  return Number.isFinite(r) && r > 0 ? r : fallback;
+}
+
+/**
+ * Live velocity of a ship-shaped body, or a zero vector when the body
+ * has none. Read-only use: the response functions write through
+ * `velocity.x` / `velocity.z`.
+ *
+ * @param {any} ship
+ * @returns {{x:number, y?:number, z:number}}
+ */
+function shipVelocityOf(ship) {
+  const v = ship && ship.velocity;
+  return v && typeof v.x === 'number' && typeof v.z === 'number' ? v : { x: 0, z: 0 };
+}
+
+/**
+ * Find all overlapping ship pairs.
+ *
+ * `(ships)` runs the plain O(n²) sweep (tests, small rosters).
+ * `(ships, { spatialHash })` queries the 3x3 cell neighborhood of every
+ * ship and keeps only `j > i` so a pair is reported once.
+ *
+ * @param {Array<any>} ships
+ * @param {{
+ *   shipRadius?: number,
+ *   spatialHash?: { queryCandidates: (x:number, z:number) => Array<{ entity: any, index: number }> } | null,
+ * }} [opts]
+ * @returns {Array<{i:number, j:number}>}
+ */
+export function findShipPairs(ships, opts = {}) {
+  if (!ships || ships.length < 2) return [];
+  const shipRadius = opts.shipRadius ?? SHIP_RADIUS;
+  const spatialHash = opts.spatialHash || null;
+  const pairs = [];
+  for (let i = 0; i < ships.length; i++) {
+    const a = ships[i];
+    if (!a || !a.position) continue;
+    const ap = a.position;
+    const ar = shipRadiusOf(a, shipRadius);
+    if (spatialHash) {
+      const candidates = spatialHash.queryCandidates(ap.x, ap.z);
+      for (let c = 0; c < candidates.length; c++) {
+        const cand = candidates[c];
+        if (cand.index <= i) continue;
+        const b = cand.entity;
+        if (!b || !b.position) continue;
+        const bp = b.position;
+        if (overlapXYZ(ap.x, ap.y || 0, ap.z, ar, bp.x, bp.y || 0, bp.z, shipRadiusOf(b, shipRadius))) {
+          pairs.push({ i, j: cand.index });
+        }
+      }
+      continue;
+    }
+    for (let j = i + 1; j < ships.length; j++) {
+      const b = ships[j];
+      if (!b || !b.position) continue;
+      const bp = b.position;
+      if (overlapXYZ(ap.x, ap.y || 0, ap.z, ar, bp.x, bp.y || 0, bp.z, shipRadiusOf(b, shipRadius))) {
+        pairs.push({ i, j });
+      }
+    }
+  }
+  return pairs;
+}
+
+/**
+ * Resolve one ship ↔ ship overlap: separate the two hulls by mass and
+ * exchange momentum along the contact normal (elastic with restitution).
+ * Adjacent pairs touch exactly after the call, so the next frame does not
+ * report the same contact again.
+ *
+ * Mass is `radius³` — a fat ship shoves a light one aside, as in the real
+ * world.
+ *
+ * @param {any} a first ship (`position` + `velocity`)
+ * @param {any} b second ship
+ * @param {{ shipRadius?: number, restitution?: number }} [opts]
+ * @returns {{ closingSpeed: number, normalX: number, normalZ: number } | null}
+ *   `closingSpeed` is the approach speed along the normal in u/s (0 when
+ *   the hulls were already separating). `null` means no contact.
+ */
+export function resolveShipCollision(a, b, opts = {}) {
+  if (!a || !b || !a.position || !b.position) return null;
+  const shipRadius = opts.shipRadius ?? SHIP_RADIUS;
+  const restitution = opts.restitution ?? SHIP_SHIP_RESTITUTION;
+  const ap = a.position;
+  const bp = b.position;
+  const ar = shipRadiusOf(a, shipRadius);
+  const br = shipRadiusOf(b, shipRadius);
+
+  const dx = bp.x - ap.x;
+  const dz = bp.z - ap.z;
+  const minDist = ar + br;
+  const distSq = dx * dx + dz * dz;
+  if (distSq >= minDist * minDist) return null;
+  const dist = Math.sqrt(distSq);
+  // Exactly coincident centres: pick a deterministic normal so the two
+  // hulls still separate instead of staying welded together.
+  const nx = dist > 1e-4 ? dx / dist : 1;
+  const nz = dist > 1e-4 ? dz / dist : 0;
+
+  const massA = ar * ar * ar;
+  const massB = br * br * br;
+  const totalMass = massA + massB;
+  const overlap = minDist - dist;
+  const pushA = overlap * (massB / totalMass);
+  const pushB = overlap * (massA / totalMass);
+  ap.x -= nx * pushA;
+  ap.z -= nz * pushA;
+  bp.x += nx * pushB;
+  bp.z += nz * pushB;
+
+  const va = shipVelocityOf(a);
+  const vb = shipVelocityOf(b);
+  const relVn = (vb.x - va.x) * nx + (vb.z - va.z) * nz;
+  if (relVn >= 0) return { closingSpeed: 0, normalX: nx, normalZ: nz };
+
+  const impulse = (-(1 + restitution) * relVn) / (1 / massA + 1 / massB);
+  if (Number.isFinite(impulse)) {
+    va.x -= (impulse / massA) * nx;
+    va.z -= (impulse / massA) * nz;
+    vb.x += (impulse / massB) * nx;
+    vb.z += (impulse / massB) * nz;
+  }
+  return { closingSpeed: -relVn, normalX: nx, normalZ: nz };
+}
+
+/**
+ * Find every ship that overlaps an asteroid this frame. One asteroid per
+ * ship (`maxPerShip`) — a hull that is wedged between two rocks is pushed
+ * out of the first one and re-tested next frame, which avoids one ship
+ * resolving against a chain of rocks in a single pass.
+ *
+ * @param {{
+ *   ships: Array<any>,
+ *   asteroids: Array<{ getPosition: () => {x:number,y:number,z:number}, getRadius: () => number }>,
+ *   shipRadius?: number,
+ *   spatialHash?: { queryCandidates: (x:number, z:number) => Array<{ entity: any, index: number }> } | null,
+ *   maxPerShip?: number,
+ * }} opts
+ * @returns {Array<{ shipIndex: number, asteroidIndex: number }>}
+ */
+export function findShipAsteroidHits({
+  ships,
+  asteroids,
+  shipRadius = SHIP_RADIUS,
+  spatialHash = null,
+  maxPerShip = 1,
+} = {}) {
+  if (!ships || !asteroids) return [];
+  const hits = [];
+  for (let i = 0; i < ships.length; i++) {
+    const s = ships[i];
+    if (!s || !s.position) continue;
+    const sp = s.position;
+    const sr = shipRadiusOf(s, shipRadius);
+    let found = 0;
+    if (spatialHash) {
+      const candidates = spatialHash.queryCandidates(sp.x, sp.z);
+      for (let c = 0; c < candidates.length && found < maxPerShip; c++) {
+        const cand = candidates[c];
+        const a = cand.entity;
+        if (!a || typeof a.getPosition !== 'function') continue;
+        const ap = a.getPosition();
+        if (overlapXYZ(sp.x, sp.y || 0, sp.z, sr, ap.x, ap.y, ap.z, a.getRadius())) {
+          hits.push({ shipIndex: i, asteroidIndex: cand.index });
+          found++;
+        }
+      }
+      continue;
+    }
+    for (let j = 0; j < asteroids.length && found < maxPerShip; j++) {
+      const a = asteroids[j];
+      if (!a || typeof a.getPosition !== 'function') continue;
+      const ap = a.getPosition();
+      if (overlapXYZ(sp.x, sp.y || 0, sp.z, sr, ap.x, ap.y, ap.z, a.getRadius())) {
+        hits.push({ shipIndex: i, asteroidIndex: j });
+        found++;
+      }
+    }
+  }
+  return hits;
+}
+
+/**
+ * Resolve one ship ↔ asteroid contact with real momentum exchange.
+ *
+ * The hull is pushed out of the rock along the contact normal, and both
+ * bodies get a velocity change from a two-body impulse. Mass is `radius³`,
+ * so a large asteroid barely moves while a small one is knocked away —
+ * exactly the asymmetry a field of rocks should show.
+ *
+ * The ship keeps its position (no teleport): the separation push and the
+ * bounce are what remove the overlap. Only a lethal hit resets the hull,
+ * and that decision belongs to the caller.
+ *
+ * @param {any} ship `position` + `velocity`
+ * @param {{ getPosition: () => any, getRadius: () => number, getVelocity?: () => any, setVelocity?: (vx:number, vz:number) => void }} asteroid
+ * @param {{ shipRadius?: number, restitution?: number }} [opts]
+ * @returns {{ closingSpeed: number, normalX: number, normalZ: number } | null}
+ */
+export function resolveShipAsteroidImpact(ship, asteroid, opts = {}) {
+  if (!ship || !ship.position || !asteroid) return null;
+  const shipRadius = opts.shipRadius ?? SHIP_RADIUS;
+  const restitution = opts.restitution ?? SHIP_ASTEROID_RESTITUTION;
+  const ap = asteroid.getPosition();
+  const ar = asteroid.getRadius();
+  const sp = ship.position;
+  const sr = shipRadiusOf(ship, shipRadius);
+
+  const dx = sp.x - ap.x;
+  const dz = sp.z - ap.z;
+  const minDist = ar + sr;
+  const distSq = dx * dx + dz * dz;
+  if (distSq >= minDist * minDist) return null;
+  const dist = Math.sqrt(distSq);
+  const nx = dist > 1e-4 ? dx / dist : 1;
+  const nz = dist > 1e-4 ? dz / dist : 0;
+
+  const massShip = sr * sr * sr;
+  const massRock = ar * ar * ar;
+  const totalMass = massShip + massRock;
+  const overlap = minDist - dist;
+  // The hull is pushed out of the rock completely. The rock cannot be
+  // moved by position here (it has no setPosition — its place is owned by
+  // the streamed chunk), so the full separation goes to the ship; the rock
+  // picks up VELOCITY from the impulse below and drifts away on its own.
+  sp.x += nx * overlap;
+  sp.z += nz * overlap;
+
+  const sv = shipVelocityOf(ship);
+  const rockVel = typeof asteroid.getVelocity === 'function' ? asteroid.getVelocity() : null;
+  const rvx = rockVel && typeof rockVel.x === 'number' ? rockVel.x : 0;
+  const rvz = rockVel && typeof rockVel.z === 'number' ? rockVel.z : 0;
+  // Normal points rock → ship, so the ship is the one approaching when
+  // its velocity along that normal is negative.
+  const relVn = (sv.x - rvx) * nx + (sv.z - rvz) * nz;
+  if (relVn >= 0) return { closingSpeed: 0, normalX: nx, normalZ: nz };
+
+  const impulse = (-(1 + restitution) * relVn) / (1 / massShip + 1 / massRock);
+  if (Number.isFinite(impulse)) {
+    sv.x += (impulse / massShip) * nx;
+    sv.z += (impulse / massShip) * nz;
+    if (rockVel && typeof asteroid.setVelocity === 'function') {
+      asteroid.setVelocity(rvx - (impulse / massRock) * nx, rvz - (impulse / massRock) * nz);
+    }
+  }
+  return { closingSpeed: -relVn, normalX: nx, normalZ: nz };
+}
+
+/**
+ * Hull damage for an impact of `impactSpeed` u/s. Linear in the impact
+ * speed, clamped so a gentle nudge cannot kill and a full-speed ram
+ * cannot one-shot a healthy hull above the cap.
+ *
+ * @param {number} impactSpeed u/s
+ * @param {{ perSpeed?: number, min?: number, max?: number }} [opts]
+ * @returns {number} damage points (0 for no approach)
+ */
+export function impactDamage(impactSpeed, opts = {}) {
+  if (!Number.isFinite(impactSpeed) || impactSpeed <= 0) return 0;
+  const perSpeed = opts.perSpeed ?? IMPACT_DAMAGE_PER_SPEED;
+  const min = opts.min ?? IMPACT_DAMAGE_MIN;
+  const max = opts.max ?? IMPACT_DAMAGE_MAX;
+  const raw = impactSpeed * perSpeed;
+  return raw < min ? min : raw > max ? max : raw;
+}
+
+// ---- Laser ↔ ship ------------------------------------------------------
+
+/**
+ * Does a sphere intersect a capsule (a beam segment with a radius)?
+ * Closest point on the segment to the sphere centre, then a squared
+ * distance compare. Works in full 3D.
+ *
+ * @param {number} cx @param {number} cy @param {number} cz sphere centre
+ * @param {number} sphereR
+ * @param {number} ox @param {number} oy @param {number} oz beam origin
+ * @param {number} dx @param {number} dy @param {number} dz unit direction
+ * @param {number} length beam reach
+ * @param {number} beamR beam radius
+ * @returns {boolean}
+ */
+export function beamHitsSphere(cx, cy, cz, sphereR, ox, oy, oz, dx, dy, dz, length, beamR) {
+  const rx = cx - ox;
+  const ry = cy - oy;
+  const rz = cz - oz;
+  let t = rx * dx + ry * dy + rz * dz;
+  t = t < 0 ? 0 : t > length ? length : t;
+  const sx = cx - (ox + dx * t);
+  const sy = cy - (oy + dy * t);
+  const sz = cz - (oz + dz * t);
+  const r = sphereR + beamR;
+  return sx * sx + sy * sy + sz * sz < r * r;
+}
+
+/**
+ * Find every ship cut by the laser beam this frame.
+ *
+ * The beam is a capsule: origin + unit direction + reach + radius, as
+ * returned by `laser.getBeam()`. Ship centres are spheres of
+ * `shipRadius`. The firer is expected to be filtered out by the caller
+ * (pass a `ships` list without it) — a beam cannot cut its own emitter.
+ *
+ * @param {{
+ *   origin: { x:number, y:number, z:number },
+ *   direction: { x:number, y:number, z:number },
+ *   length: number,
+ *   radius?: number,
+ *   ships: Array<any>,
+ *   shipRadius?: number,
+ * }} opts
+ * @returns {number[]} indices into `ships`
+ */
+export function findLaserShipHits({
+  origin,
+  direction,
+  length,
+  radius = 0.18,
+  ships,
+  shipRadius = SHIP_RADIUS,
+} = {}) {
+  if (!origin || !direction || !ships || !Number.isFinite(length) || length <= 0) return [];
+  const indices = [];
+  for (let i = 0; i < ships.length; i++) {
+    const s = ships[i];
+    if (!s || !s.position) continue;
+    const p = s.position;
+    if (beamHitsSphere(
+      p.x, p.y || 0, p.z, shipRadiusOf(s, shipRadius),
+      origin.x, origin.y || 0, origin.z,
+      direction.x, direction.y || 0, direction.z,
+      length, radius,
+    )) {
+      indices.push(i);
+    }
+  }
+  return indices;
 }

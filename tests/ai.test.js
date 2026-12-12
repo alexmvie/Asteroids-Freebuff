@@ -10,8 +10,9 @@
  *   - Brain arg validation.
  *   - EVADE: nearest asteroid within evadeDist turns ~90° away,
  *     thrusts hard.
- *   - COLLECT: reachable powerup → predicted intercept, thrust when
- *     aligned, coast-in gate near pickup.
+ *   - COLLECT: reachable powerup → drag-corrected intercept →
+ *     velocity-matching arrive (accelerate / retro-brake / fly-through),
+ *     coast-in gate near pickup.
  *   - ENGAGE: nearest asteroid → predicted lead point, thrust when
  *     aligned, fires on in-cone in-range asteroids.
  *   - Priority order: EVADE > COLLECT > ENGAGE > IDLE.
@@ -34,9 +35,18 @@ import {
   facingAngle,
   isTargetInFront,
   predictPosition,
+  predictCollectIntercept,
   wrapAngle,
 } from '../src/entities/ai.js';
 import { AI_TUNABLES, AI_TUNABLE_DEFAULTS, resetAITunables } from '../src/entities/ai-tunables.js';
+import { POWERUP_PUSH_DRAG } from '../src/entities/powerup-constants.js';
+import {
+  THRUST_ACCEL,
+  MAX_SPEED,
+  LINEAR_DRAG,
+  YAW_SPEED,
+  YAW_INERTIA_TAU,
+} from '../src/entities/ship-constants.js';
 
 // ------------------------------------------------------------------
 // Mock helpers
@@ -303,8 +313,8 @@ test('aiBrainTick: reachable powerup beats asteroid -> mode=powerup', () => {
   assert.equal(result.mode, 'powerup');
 });
 
-test('aiBrainTick: aligned powerup -> thrust + coast-in not yet', () => {
-  // Powerup directly ahead at 20u (above coast-in threshold of 5u).
+test('aiBrainTick: aligned powerup -> thrust along the line', () => {
+  // Powerup directly ahead at 20u.
   const result = aiBrainTick({
     aiPos: { x: 0, z: 0 },
     aiYaw: -Math.PI / 2,
@@ -316,8 +326,9 @@ test('aiBrainTick: aligned powerup -> thrust + coast-in not yet', () => {
   assert.equal(result.thrust, true);
 });
 
-test('aiBrainTick: aligned powerup very close -> coast-in (no thrust)', () => {
-  // Powerup directly ahead at 3u < POWERUP_COAST_DIST (5u).
+test('aiBrainTick: aligned powerup inside the grab gate -> no yaw, thrust on', () => {
+  // 3u is already inside the 6.5u grab radius; the controller keeps
+  // the line straight and does not add a separate coast gate on top.
   const result = aiBrainTick({
     aiPos: { x: 0, z: 0 },
     aiYaw: -Math.PI / 2,
@@ -325,7 +336,8 @@ test('aiBrainTick: aligned powerup very close -> coast-in (no thrust)', () => {
     powerupPos: { x: 3, z: 0 },
   });
   assert.equal(result.mode, 'powerup');
-  assert.equal(result.thrust, false, 'coast-in gate must cut thrust within 5u of pickup');
+  assert.equal(result.yaw, 0);
+  assert.equal(result.thrust, true);
 });
 
 test('aiBrainTick: far powerup is ignored', () => {
@@ -430,9 +442,13 @@ test('shouldResetAi: outside resetDist -> true', () => {
   assert.equal(shouldResetAi({ x: 300, z: 0 }, 220), true);
 });
 
-test('shouldResetAi: default resetDist is 400', () => {
-  assert.equal(shouldResetAi({ x: 350, z: 0 }), false);
-  assert.equal(shouldResetAi({ x: 450, z: 0 }), true);
+test('shouldResetAi: default resetDist is 850', () => {
+  // v0.74.0: 400 → 850. Powerups drop at asteroid-kill sites anywhere
+  // in the 600u streaming bubble (up to ~850u diagonal from the ship);
+  // at 400 the demo ship was reset mid-chase and far pickups expired
+  // uncollected. 850 covers the whole bubble diagonal.
+  assert.equal(shouldResetAi({ x: 750, z: 0 }), false);
+  assert.equal(shouldResetAi({ x: 900, z: 0 }), true);
 });
 
 test('pickAiSpawn: returns a position within radius', () => {
@@ -854,4 +870,337 @@ test('createDemoAi: isAlive() returns true after construction, false after dispo
   assert.equal(ai.isAlive(), true, 'fresh AI is alive');
   ai.dispose();
   assert.equal(ai.isAlive(), false, 'disposed AI is dead');
+});
+
+// =============================================================================
+// v0.75.0 — COLLECT velocity-matching controller
+// =============================================================================
+// The controller builds a desired velocity (sqrt braking curve toward the
+// pickup, capped at the cruise speed), then points the nose along
+// `desiredVel − velocity` and burns while the nose is within the thrust
+// gate. One law covers accelerate, brake, and bend-onto-the-line. These
+// tests pin the branches.
+
+function pw(x, z) {
+  return { x, z };
+}
+
+test('collect: malformed pickup position is ignored (no NaN steering)', () => {
+  // A NaN pickup position used to pass the chase-range check (NaN
+  // comparisons are false) and leave the ship turning forever. The
+  // perception guard drops it, so the asteroid behavior takes over.
+  const result = aiBrainTick({
+    aiPos: { x: 0, z: 0 },
+    aiYaw: 0,
+    asteroids: [mockAsteroid(0, -40)],
+    powerupPos: { x: NaN, z: 0 },
+  });
+  assert.equal(result.mode, 'asteroid');
+  assert.ok(Number.isFinite(result.yaw), 'yaw must stay finite');
+});
+
+test('collect: far pickup + slow ship → accelerate toward it', () => {
+  const result = aiBrainTick({
+    aiPos: { x: 0, z: 0 },
+    aiYaw: -Math.PI / 2,
+    aiVel: { x: 0, z: 0 },
+    asteroids: [],
+    powerupPos: pw(120, 0),
+  });
+  assert.equal(result.mode, 'powerup');
+  assert.equal(result.yaw, 0, 'aim straight at the pickup');
+  assert.equal(result.thrust, true, 'well below the desired speed → burn');
+});
+
+test('collect: fast and NOT on a pass → retro-brake (nose turns off the line)', () => {
+  // 200 u/s toward +X, pickup 100u ahead but 40u off the line (a pass
+  // would miss by 40u). The desired velocity is far below the current
+  // speed, so errVel points BACKWARDS and the nose must swing away to
+  // slow the ship instead of flying 200u past the pickup.
+  const result = aiBrainTick({
+    aiPos: { x: 0, z: 0 },
+    aiYaw: -Math.PI / 2,
+    aiVel: { x: 200, z: 0 },
+    asteroids: [],
+    powerupPos: pw(100, 40),
+  });
+  assert.equal(result.mode, 'powerup');
+  assert.notEqual(result.yaw, 0, 'must turn away to brake');
+  assert.equal(result.thrust, false, 'thrust waits until the nose reaches the braking vector');
+  assert.equal(result.flyThrough, false);
+});
+
+test('collect: fast on a dead-on pass → fly-through (no turn, no brake)', () => {
+  // 200 u/s dead-on at the pickup: the pass IS the grab, so the ship
+  // keeps its speed and its heading.
+  const result = aiBrainTick({
+    aiPos: { x: 0, z: 0 },
+    aiYaw: -Math.PI / 2,
+    aiVel: { x: 200, z: 0 },
+    asteroids: [],
+    powerupPos: pw(100, 0),
+  });
+  assert.equal(result.mode, 'powerup');
+  assert.equal(result.yaw, 0, 'fly-through: keep the heading');
+  assert.equal(result.thrust, false, 'already on the desired velocity');
+  assert.equal(result.flyThrough, true, 'structured fly-through flag');
+});
+
+test('collect: fast with a 12u miss → slows instead of flying through', () => {
+  // Velocity +X at 200 u/s, pickup 12u off the line: outside the 5u
+  // fly-through tolerance, so the controller must brake.
+  const result = aiBrainTick({
+    aiPos: { x: 0, z: 0 },
+    aiYaw: -Math.PI / 2,
+    aiVel: { x: 200, z: 0 },
+    asteroids: [],
+    powerupPos: pw(100, 12),
+  });
+  assert.equal(result.mode, 'powerup');
+  assert.equal(result.flyThrough, false, 'a 12u miss is outside the pass tolerance');
+  assert.notEqual(result.yaw, 0, 'the nose must leave the line to bleed speed');
+});
+
+test('collect simulation: 80u side chase does not chatter at the fly-through handover', () => {
+  // Predicted pass error flaps around the 5u tolerance while the nose
+  // is still ~90° off. The old on/off fly-through switch flipped the
+  // desired velocity (keep 54 vs brake to 38) and the steer sign with
+  // it: 5–7 reversals in one grab. The continuous boost must stay ≤2.
+  const r = runCollectSim({
+    pos: { x: 0, z: 0 }, vel: { x: 80, z: 0 }, yaw: -Math.PI / 2,
+    powerupPos: { x: 80, z: 10 },
+    maxTime: 5,
+  });
+  assert.equal(r.collected, true);
+  assert.ok(r.flips <= 2, `steer reversals ${r.flips} — the fly-through handover chatters`);
+});
+
+test('predictCollectIntercept: stationary powerup collapses to current pos', () => {
+  const p = predictCollectIntercept({ pos: { x: 40, z: 0 } }, { x: 0, z: 0 }, 100);
+  assert.equal(p.x, 40);
+  assert.equal(p.z, 0);
+});
+
+test('predictCollectIntercept: drifting powerup predicts ahead (ship-arrival horizon)', () => {
+  // Powerup 100u away drifting +X at 20 u/s. The push decays with drag
+  // k = POWERUP_PUSH_DRAG (3/s), so it travels 20·(1−e^(−k·t))/k and
+  // comes to rest only ~6.7u ahead — NOT the 25u a linear extrapolation
+  // would promise. The intercept must land just ahead of the raw
+  // position and never run away to the naive linear point (~125u).
+  const p = predictCollectIntercept(
+    { pos: { x: 100, z: 0 }, vel: { x: 20, z: 0 } },
+    { x: 0, z: 0 },
+    100,
+  );
+  assert.ok(p.x > 105.5 && p.x < 107.5, `expected drag-corrected intercept ≈106.4, got ${p.x}`);
+  assert.ok(p.x < 120, 'must not over-predict more than the drag allows');
+  assert.equal(p.z, 0);
+});
+
+test('predictCollectIntercept: larger pushes travel farther (drag model is monotonic)', () => {
+  const slow = predictCollectIntercept({ pos: { x: 100, z: 0 }, vel: { x: 10, z: 0 } }, { x: 0, z: 0 }, 100);
+  const fast = predictCollectIntercept({ pos: { x: 100, z: 0 }, vel: { x: 40, z: 0 } }, { x: 0, z: 0 }, 100);
+  assert.ok(fast.x > slow.x, `fast push (${fast.x}) must predict farther than slow (${slow.x})`);
+});
+
+// ---------------------------------------------------------------------------
+// Simulation regression: real brain + mirrored ship physics. The old
+// controller orbited a stationary pickup for 9-12s with >1 full orbit;
+// the new controller must collect every scenario quickly with NO
+// full orbit (swept angle around the target < 2π).
+// ---------------------------------------------------------------------------
+
+const SIM_DT = 1 / 60;
+const SIM_COLLECT_RADIUS = 6.5; // powerup 1.5 + SHIP_RADIUS 3.0 + 2 grace (powerup-system.js)
+
+function simStep(ship, { yaw, thrust }, dt) {
+  const targetAngularVel = yaw * YAW_SPEED;
+  const aT = 1 - Math.exp(-dt / YAW_INERTIA_TAU);
+  ship.angularVelocity += (targetAngularVel - ship.angularVelocity) * aT;
+  ship.yaw += ship.angularVelocity * dt;
+  const fwdX = -Math.sin(ship.yaw);
+  const fwdZ = -Math.cos(ship.yaw);
+  if (thrust) {
+    ship.vx += fwdX * THRUST_ACCEL * dt;
+    ship.vz += fwdZ * THRUST_ACCEL * dt;
+  }
+  const drag = Math.exp(-LINEAR_DRAG * dt);
+  ship.vx *= drag;
+  ship.vz *= drag;
+  const speed = Math.hypot(ship.vx, ship.vz);
+  if (speed > MAX_SPEED) {
+    const k = MAX_SPEED / speed;
+    ship.vx *= k;
+    ship.vz *= k;
+  }
+  ship.x += ship.vx * dt;
+  ship.z += ship.vz * dt;
+}
+
+function runCollectSim({ pos, vel, yaw, powerupPos, powerupVel = { x: 0, z: 0 }, maxTimeS = 30 }) {
+  const ship = {
+    x: pos.x, z: pos.z,
+    vx: vel?.x ?? 0, vz: vel?.z ?? 0,
+    yaw, angularVelocity: 0,
+  };
+  const pw = { x: powerupPos.x, z: powerupPos.z, vx: powerupVel.x, vz: powerupVel.z };
+  let swept = 0;
+  let prevAngle = null;
+  let pathLen = 0;
+  let px = ship.x, pz = ship.z;
+  let flips = 0;
+  let lastYawCmd = 0;
+  const steps = Math.floor(maxTimeS / SIM_DT);
+  for (let i = 0; i < steps; i++) {
+    const t = i * SIM_DT;
+    const dx = pw.x - ship.x;
+    const dz = pw.z - ship.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < SIM_COLLECT_RADIUS) {
+      return { collected: true, time: t, swept, pathLen, minDist: dist, flips };
+    }
+    if (dist > 1e-6) {
+      const a = Math.atan2(dz, dx);
+      if (prevAngle !== null) {
+        let d = a - prevAngle;
+        while (d > Math.PI) d -= Math.PI * 2;
+        while (d < -Math.PI) d += Math.PI * 2;
+        swept += Math.abs(d);
+      }
+      prevAngle = a;
+    }
+    const decision = aiBrainTick({
+      aiPos: { x: ship.x, z: ship.z },
+      aiYaw: ship.yaw,
+      aiVel: { x: ship.vx, z: ship.vz },
+      // v0.78.0 — feed the live yaw rate so the COLLECT heading loop is
+      // exercised in its rate-damped form, as it runs in the game.
+      aiAngularVelocity: ship.angularVelocity,
+      asteroids: [],
+      powerupPos: { x: pw.x, z: pw.z },
+      powerupVel: { x: pw.vx, z: pw.vz },
+    });
+    if (decision.yaw !== 0 && lastYawCmd !== 0 && decision.yaw !== lastYawCmd) flips += 1;
+    if (decision.yaw !== 0) lastYawCmd = decision.yaw;
+    simStep(ship, decision, SIM_DT);
+    pw.x += pw.vx * SIM_DT;
+    pw.z += pw.vz * SIM_DT;
+    const pd = Math.exp(-POWERUP_PUSH_DRAG * SIM_DT);
+    pw.vx *= pd;
+    pw.vz *= pd;
+    pathLen += Math.hypot(ship.x - px, ship.z - pz);
+    px = ship.x;
+    pz = ship.z;
+  }
+  return { collected: false, time: maxTimeS, swept, pathLen, minDist: null, flips };
+}
+
+const SIM_SCENARIOS = [
+  {
+    name: 'head-on from rest',
+    pos: { x: -120, z: 0 }, vel: null, yaw: Math.PI / 2,
+    powerupPos: { x: 0, z: 0 },
+    maxTime: 16,
+  },
+  {
+    name: 'cruising into pickup',
+    pos: { x: -100, z: 0 }, vel: { x: 100, z: 0 }, yaw: Math.PI / 2,
+    powerupPos: { x: 0, z: 0 },
+    maxTime: 8,
+  },
+  {
+    name: 'lateral approach',
+    pos: { x: 0, z: -100 }, vel: null, yaw: -Math.PI / 2,
+    powerupPos: { x: 0, z: 0 },
+    maxTime: 16,
+  },
+  {
+    name: 'pushed powerup (drift)',
+    pos: { x: -100, z: 0 }, vel: null, yaw: Math.PI / 2,
+    powerupPos: { x: 0, z: 0 }, powerupVel: { x: 15, z: 0 },
+    maxTime: 16,
+  },
+  {
+    name: 'pickup behind (turn-around)',
+    pos: { x: 80, z: 0 }, vel: { x: 120, z: 0 }, yaw: -Math.PI / 2,
+    powerupPos: { x: 0, z: 0 },
+    maxTime: 22,
+  },
+  {
+    name: 'high-speed fly-through',
+    pos: { x: -60, z: 0 }, vel: { x: 150, z: 0 }, yaw: Math.PI / 2,
+    powerupPos: { x: 0, z: 0 },
+    maxTime: 6,
+  },
+];
+
+test('collect simulation: every scenario collects within budget, no full orbit', () => {
+  for (const sc of SIM_SCENARIOS) {
+    const r = runCollectSim(sc);
+    assert.ok(r.collected, `${sc.name}: must collect (minDist ${r.minDist}, swept ${r.swept.toFixed(1)}rad)`);
+    assert.ok(
+      r.time <= sc.maxTime,
+      `${sc.name}: collected in ${r.time.toFixed(1)}s — over ${sc.maxTime}s budget`,
+    );
+    assert.ok(
+      r.swept < Math.PI * 2,
+      `${sc.name}: swept ${r.swept.toFixed(1)}rad around the pickup (>= 2π = a full orbit)`,
+    );
+  }
+});
+
+test('collect: rate-damped steering counter-steers against the existing yaw rate', () => {
+  // Target 0.2 rad left of the nose, with the ship already rotating left
+  // fast enough to null that error. Bang-bang yaw kept turning left and
+  // overshot into the observed ±30–40° saw; the damped law must command
+  // a right turn to bleed the rotation instead.
+  const targetHeading = -Math.PI / 2 + 0.2;
+  const dist = 100;
+  const result = aiBrainTick({
+    aiPos: { x: 0, z: 0 },
+    aiYaw: 0, // facing -Z, heading -π/2
+    aiVel: { x: 0, z: 0 },
+    aiAngularVelocity: -3, // already turning "left" at 3 rad/s
+    asteroids: [],
+    powerupPos: pw(Math.cos(targetHeading) * dist, Math.sin(targetHeading) * dist),
+  });
+  assert.equal(result.mode, 'powerup');
+  assert.equal(result.yaw, 1, 'must counter-steer, not overshoot');
+});
+
+test('collect simulation: rate-damped steering holds a steady nose (no yaw limit cycle)', () => {
+  // A 250u dead-on approach. The old bang-bang yaw reversed 4–5 times
+  // per chase; the damped loop is allowed at most two reversals.
+  const r = runCollectSim({
+    pos: { x: -250, z: 0 }, vel: null, yaw: -Math.PI / 2,
+    powerupPos: { x: 0, z: 0 },
+    maxTime: 10,
+  });
+  assert.equal(r.collected, true);
+  assert.ok(r.flips <= 2, `steer reversals ${r.flips} — the yaw limit cycle is back`);
+});
+
+test('collect simulation: seeded 7.4u orbit state spirals in (no 772° orbit)', () => {
+  // Live failure state: 7.4u out, 16.9 u/s tangential, nose on the
+  // pickup. The velocity-matching law held this orbit for 772°; the
+  // close pursuit branch must spiral in without a full loop.
+  const r = runCollectSim({
+    pos: { x: 0, z: 7.4 }, vel: { x: -16.9, z: 0 }, yaw: 0,
+    powerupPos: { x: 0, z: 0 },
+    maxTime: 4,
+  });
+  assert.equal(r.collected, true);
+  assert.ok(r.time < 2, `orbit state must grab fast, took ${r.time.toFixed(2)}s`);
+  assert.ok(r.swept < Math.PI, `must not loop, swept ${r.swept.toFixed(1)}rad`);
+});
+
+test('collect simulation: high-speed pass collects on the fly-through (not by orbiting)', () => {
+  const r = runCollectSim({
+    pos: { x: -25, z: 0 }, vel: { x: 140, z: 0 }, yaw: Math.PI / 2,
+    powerupPos: { x: 0, z: 0 },
+    maxTime: 6,
+  });
+  assert.equal(r.collected, true);
+  assert.ok(r.time < 2, `fly-through should grab in <2s, took ${r.time.toFixed(2)}s`);
+  assert.ok(r.swept < Math.PI, `no looping: swept ${r.swept.toFixed(1)}rad`);
 });

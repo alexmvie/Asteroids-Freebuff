@@ -118,6 +118,10 @@ export function createLaser({ scene } = {}) {
   let firing = false;
   let fireTimer = 0;
   let cooldownTimer = 0;
+  // v0.80.0 — every `fire()` starts a new pulse. The collision layer keys
+  // its "one hit per pulse per ship" set on this id, so a ship parked in
+  // the beam loses one hit per pulse instead of one per frame.
+  let pulseId = 0;
   /** @type {Set<object>} asteroid entities hit by the current pulse */
   const pendingHits = new Set();
 
@@ -210,6 +214,7 @@ export function createLaser({ scene } = {}) {
     firing = true;
     fireTimer = LASER_DURATION_S;
     cooldownTimer = LASER_COOLDOWN_S;
+    pulseId++;
     core.visible = true;
     glow.visible = true;
     pendingHits.clear();
@@ -252,6 +257,27 @@ export function createLaser({ scene } = {}) {
     }
   }
 
+  /**
+   * The live beam as a capsule, for the ship half of the collision
+   * matrix (`findLaserShipHits`). Returns a fresh plain object each call
+   * and `null` while the beam is not visible — the collision layer only
+   * asks during a pulse.
+   *
+   * @returns {{ origin: {x:number,y:number,z:number}, direction: {x:number,y:number,z:number}, length: number, radius: number } | null}
+   */
+  function getBeam() {
+    if (!firing) return null;
+    return {
+      origin: { x: _origin.x, y: _origin.y, z: _origin.z },
+      direction: { x: _dir.x, y: _dir.y, z: _dir.z },
+      length: LASER_LENGTH,
+      radius: LASER_RADIUS,
+    };
+  }
+
+  /** Id of the current (or last) pulse. Bumped on every `fire()`. */
+  function getPulseId() { return pulseId; }
+
   function isFiring() { return firing; }
   function isOnCooldown() { return cooldownTimer > 0; }
   function getCooldownRemaining() { return cooldownTimer; }
@@ -290,6 +316,8 @@ export function createLaser({ scene } = {}) {
     update,
     dispose,
     stop,
+    getBeam,
+    getPulseId,
     isFiring,
     isOnCooldown,
     getCooldownRemaining,

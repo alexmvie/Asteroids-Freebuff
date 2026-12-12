@@ -31,6 +31,10 @@ page.on('pageerror', (e) => console.error('PAGE ERROR:', e.message));
 await page.goto(`${url}/?showcase`, { waitUntil: 'domcontentloaded', timeout: 60000 });
 await page.waitForFunction(() => window.__showcase && window.__showcase.isActive && window.__showcase.isActive(), null, { timeout: 15000 });
 await page.waitForTimeout(2500); // let the first object + GLB settle
+// v0.73.5 — camera reset-on-switch defaults OFF; the A/B loop needs
+// the selected object's default framing regardless of which entry
+// `index` points at, so enable reset explicitly.
+await page.evaluate(() => window.__showcase.setResetOrbitOnSwitch(true));
 
 // Select the target object, wait for its textures, freeze the turntable.
 await page.evaluate((idx) => window.__showcase.setIndex(idx), index);

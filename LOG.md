@@ -1,3 +1,316 @@
+## v0.78.0 — Demo-AI: 60-fps-Video, ruhige Powerup-Jagd (kein Zickzack, kein Orbit)
+
+**User:** "Nimm ein kurzes Video vom Demo-Modus mit voller Framerate auf und prüfe, ob die Powerup-Jagd visuell ruhig wirkt — keine engen Kreise, kein Zickzack. Tune die Sammel-Geschwindigkeit, wenn es noch unruhig aussieht."
+
+**Aufnahme:** Playwright/Chromium (neuer Headless-Modus) ohne VSync-Limit → 99,6 fps CDP-Screencast, daraus ein echtes 60-fps-CFR-Video (1199 Frames, 1198 eindeutig, 1280×720, 20 s). Dateien: `artifacts/demo-60fps/demo-60fps.mp4`, `telemetry.json`, `capture-stats.json`; reproduzierbar mit `node scripts/capture-demo-60fps.mjs --seconds 20 --wait-near`. Der alte 13–18-fps-Wert kam von `headless-shell`; mit `--disable-frame-rate-limit` fiel der Screencast auf 52 fps.
+
+**Befund (vorher, 18 s):** 1,3 Steuer-Umkehrungen/s, 44,9°/s Nasenbewegung, Gierrate p95 266°/s, ein 66°-Orbit. Die Nase sägte mit ~1,5 Hz ±30–40° — Bang-Bang-`sign(err)` plus 0,2 s Gier-Trägheit.
+
+**Drei Änderungen:**
+1. **Gierraten-Dämpfung** (`yawCommandFromErrorDamped`): Ziel-Gierrate `−err/0,18`, geklemmt auf `YAW_SPEED`; gedreht wird nur, solange die Ist-Rate (`ship.angularVelocity` → neues `aiAngularVelocity`-Argument) davon abweicht.
+2. **Nahbereichs-Verfolgung < 10 u:** Nase direkt auf den Pickup mit voller Drehrate. Der Geschwindigkeitsfehler-Vektor zeigt im Orbit ~20° außerhalb der Ziellinie und hielt sonst einen stabilen 772°-Orbit bei 6,5 u.
+3. **Realistische Anflugkurve:** `COLLECT_BRAKE_DECEL` 55→25, Floor 18→10. 55 unterstellte eine Bremsverzögerung, die das Schiff ohne Rückwärtsschub nicht hat; es kam mit ~60 u/s in die letzten 20 u und musste ausholen.
+
+**Nachher (20 s, ausgelieferter Clip):** 0,13 Umkehrungen/s, 2,9°/s Nasenbewegung, Gierrate p95 19°/s, max. Orbit-Sweep 2°, **2/2 Jagden, 2 Powerups** (Zähler 2→4); ein separater 4-Jagd-Lauf maß 0,29 Umkehrungen/s, 7,5°/s und 10° Orbit.
+
+**Nachtrag (Audit) — Nahbereich flatterte noch:** Die Fly-through-Entscheidung kippte an der 5-u-Toleranz, während die Nase ~90° daneben stand; die Soll-Geschwindigkeit sprang 54→38 u/s und damit das Steuervorzeichen (5–7 Umkehrungen pro Zugriff). Der Boost ist jetzt stetig (`closing · max(0, 1 − miss/5)`, kein Cruise-Deckel für einen bereits laufenden Pass) → 1 Umkehrung im selben 80-u-Seitenzugriff; ein exakter 200-u/s-Pass behält sein Tempo. Die unerreichbare `COLLECT_COAST_DIST=5 u`-Schwelle (innerhalb der 6,5-u-Greifweite) ist entfernt. Neue Pins: der 7,4-u-Orbit-Zustand greift in 0,47 s bei 60/120/144 Hz ohne Schleife; der 80-u-Seitenzugriff bleibt ≤2 Umkehrungen.
+
+**Sim:** 15/15 Szenarien, 72er-Raster (3 Distanzen × 4 Offsets × 3 Geschwindigkeiten × Drift): 1/72 über 360° (130 u/s + driftender Pickup), Median 3,1 s. Die Greifweite im Sim/Test war veraltet: 5,5 → 6,5 u (`SHIP_RADIUS` = 3,0, nicht 2,0). `sim-collect.mjs` misst jetzt `yawFlips` und `noseTravelDeg`.
+
+**Tests:** 2 neue Pins (Gegenlenken bei vorhandener Gierrate; kein Gier-Limit-Zyklus auf 250 u) — **747/747 grün, Build sauber**.
+
+## v0.75.0 — Demo-AI: Powerup-Verfolgung neu (Intercept + Velocity-Matching + Eile)
+
+**User:** "ich sehe es gibt noch immer schwächen im demo modus beim verfolgen und sammeln von power ups. analysiere und optimiere das"
+
+**Messung zuerst** — `scripts/sim-collect.mjs` (spiegelt die Ship-Physik exakt) + ein Playwright-Lauf gegen den Dev-Server (Ship reset, Pickup an festem Offset spawnen, Zeit bis zum Einsammeln messen).
+
+**Alter Controller (v0.74.0, Glide-Gesetz `v = k·d`)** — zu langsam, zu kurvig:
+
+| Szenario | vorher | nachher |
+|---|---|---|
+| head-on 120u | 6.92s | 3.18s |
+| lateral 100u | 5.92s | 2.53s |
+| drift | 6.55s | 3.00s |
+| real-near-miss | 3.33s, 0.41 Orbit | 1.27s, 0.13 Orbit |
+| fast-side 300u | 6.97s, 1.43× Pfad | 2.87s, 1.01× Pfad |
+| behind-away | 7.85s | 5.28s |
+
+**Neuer `collectBehavior`:**
+
+1. **Drag-korrigierter Intercept** — `predictCollectIntercept` nutzt die geschlossene Form `v0·(1−e^(−k·t))/k` mit `k = POWERUP_PUSH_DRAG`. Die alte lineare Extrapolation (`v0·t`) zielte auf einen Punkt, den der weggestoßene Pickup nie erreicht (20 u/s Schub: linear 125u, real ~106.4u Endlage).
+2. **Velocity-Matching** — `desiredVel = Richtung · min(cruise, sqrt(2·55·d) + 18)`; Nase zeigt auf `desiredVel − velocity`, Schub innerhalb 0.45 rad. Eine Regel deckt Beschleunigen, Retro-Bremsen (entlang der eigenen Geschwindigkeit statt weg vom Ziel) und Einlenken ab. Schub läuft jetzt auch **während** der Kurve (alter Code: nur bei < 0.2 rad Facing-Fehler).
+3. **Fly-through** unter 5u Pass-Distanz: Geschwindigkeit halten — ein direkter Vorbeiflug ist der schnellste Griff. Die Decision trägt dafür jetzt ein `flyThrough`-Flag.
+
+**Audit-Nachbesserung:** Ein zuerst gebauter Eile-Pfad (`powerupTtl` → Cruise-Cap bis `MAX_SPEED`) wurde als im Spiel unerreichbar entfernt — bei 20 s DEMO-Lebensdauer und 600u Chase-Cap reicht die Reisezeit immer. Ebenso: `POWERUP_PUSH_DRAG` liegt jetzt in `src/entities/powerup-constants.js` (der reine Brain importiert nicht mehr die Three.js-Entity), und eine NaN-Pickup-Position wird ignoriert (vorher drehte das Schiff endlos).
+
+**Live-Messung (headless, 17.8 fps → 0.59× Spielzeit)**: ahead-250 4.7s, behind-200 4.2s, side-150 3.1s, far-450 7.0s, ahead-80 3.2s — alle eingesammelt, 0–5 % Evade-Störung.
+
+**3-Minuten-Soak mit natürlichen Spawns** (13 fps headless → 0.43× Spielzeit = 78 s Spielzeit): 8 Spawns, **7 eingesammelt**, 1 abgelaufen; Spawn→Einsammeln min 1.2 s / Median 4.0 s / max 14.9 s (Spielzeit).
+
+**Tests:** alte Glide/BRK-Pins durch Velocity-Matching-Pins ersetzt (Beschleunigen, Retro-Brake, Fly-through, 12u-Fehler bremst, HURRY) + Drag-Modell-Test + Guard-Test für kaputte Pickup-Positionen; **735/735 grün, Build sauber**. `scripts/sim-collect.mjs` bekam `powerupTtl` + 5 realistische Szenarien + EXPIRED-Status. `window.__app` bekam `bus`/`stateMachine`/`demoAi`/`powerupSystem` als Debug-Handles.
+
+## v0.73.18 — Albedo-Fix + LOD-Hide + 3 Bugs geschlossen
+
+**User report (Screenshot):** "was soll das sein?" — vertikale Naht + dunkles Objekt rechts + weiße Textur auf Moon Potato.
+
+**Drei unabhängige Probleme, alle gefixt:**
+
+1. **Albedo fehlte (weißer Moon Potato)** — fix-glb-uv.mjs berechnete Image-Offsets aus Längen, ignorierte Blender-Alignment-Padding (3 Bytes). GLTFLoader decodierte Base-Color-PNG nicht → material.map=null.
+   - Fix: Relative Offsets (rel = origBv.offset - origImgStart) beibehalten.
+   - Verifiziert: ImageBitmap 2048×1024 als material.map geladen.
+
+2. **Dunkles Objekt rechts** — hideGameObjects() übersprang LODs (nur isMesh/Points/Line). Game-Loop LOD.update() setzte Kinder wieder sichtbar. Die überlagerten den Moon Potato.
+   - Fix: hideGameObjects() setzt auch LOD.visible=false. Versteckter LOD-Elternteil blockiert Rendern aller Kinder.
+   - Verifiziert: 0 extraVisible (vorher 14+).
+
+3. **Vertikale Naht** — UV-90°-Rotation + Normal-Map-Pol-Pinch + Wrap-Vertex-Split (v0.73.17), aber Albedo-Lücke (Punkt 1) machte Naht unsichtbar. Nach Albedo-Fix: Pixel-Scan bestätigt 0 Seams.
+
+**Dateien:** scripts/fix-glb-uv.mjs (relative Offset-Rechnung), src/systems/showcase.js (LOD-Hide), LOG.md.
+
+---
+
+## v0.73.17 — Moon Potato seam fix: UV-Korrektur (Blender Exporter Cache) + Normal-Map Pol-Pinch + Wrap-Vertex-Split
+
+**User report:** "der blender asteroid hat noch immer eine sichtbare naht in der textur"
+
+### Drei unabhängige Probleme, alle gefixt
+
+**1. GLB-UV-War 90° rotiert (Hauptursache der vertikalen Naht)**
+build_uv2.py setzte korrekte UVs im Blender-Mesh (u=atan2(y,x)/2π+0.5, v=asin(z)/π+0.5 → Textur-Pole auf Mesh-Polen ±Z). Der Blender-5.x-glTF-Exporter exportierte aber die gecachten create_uvsphere-UVs aus dem Evaluator-Depsgraph (Textur-Pole bei ±Y, 90°-Rotation zur Geometrie). Die dunkle Mond-Äquator-Bande lief dadurch durch die Objektmitte. **Beweis:** Korrelation Blender-UVs vs corrected 0.99, GLB-UVs vs corrected 0.006, vs uvsphere 0.999. **Fix:** `scripts/fix-glb-uv.mjs` (GLB-Post-Processing, überschreibt UVs deterministisch aus den Positionen — umgeht den Exporter komplett).
+
+**2. Normal-Map Pol-Pinch (horizontale Linie am +Z-Pol)**
+Die analytische Normal-Map kopierte die v-Gradienten der Pol-Zeilen (h_v[0,:]=h_v[1,:]), erzeugte eine harte Kante in rows 1010-1022 (Gradient 24-30 vs interior 11). Am +Z-Pol (in der Default-Ansicht nahe Bildmitte) zog die Pol-Pinch diese Kante als horizontale Linie. **Fix:** h_v[0,:]=0, h_v[-1,:]=0 (am Pol ändert sich die Höhe nicht mit v).
+
+**3. Wrap-Interpolation (vertikale Naht an der −X-Meridian)**
+Die 262 Triangles über den u-Wrap (u=0.996 zu u=0) interpolierten im Fragment-Shader linear durch u=0.5 → zeigten die Textur-Mitte statt der Wrap-Region (1.4° breiter Streifen). **Fix:** Vertex-Split im GLB-Post-Processing: 131 Low-u-Vertices (u<0.1) dupliziert mit u+1, Index-Buffer umgebunden. 262→0 echte Wrap-Crossings.
+
+### Files
+- `scripts/fix-glb-uv.mjs` — GLB-Post-Processing (UV-Korrektur + Vertex-Split, fester Pipeline-Schritt nach jedem Blender-Export)
+- `/tmp/gen_normal2.py` — Pol-Gradient-Fix (h_v[0]=0, h_v[-1]=0)
+- `public/models/asteroid-moon-potato.glb` — neu exportiert + UV-korrigiert + Split + neue Normal-Map (7.36 MB, 32645 Vertices)
+- `artifacts/moon-data/moon_game_normal_2048.png` — neu generiert (Pol-Fix)
+
+### Verifikation (8 Winkel, Pixel-Scan + Screenshot)
+- 8 Orbit-Positionen: 0 von 8 Scans zeigen vertikale Linien (vorher: 120+ Scores)
+- Screenshot: „realistic surface topography, craters, greyish-brown rocky texturing" — KEINE Naht
+- 735/735 Tests grün, Build clean
+
+## v0.73.16 -- Moon Potato UV mapping rotated 90° (the "stripe in the middle")
+
+**User report:** "mit dem mapping stimmt was nicht. wir haben einen streifen in der mitte."
+
+### Diagnosis (verified, not guessed)
+- **The GLB root node has NO rotation** — the mesh poles (±Z from Blender's `create_uvsphere`) sit at world ±Z, so the default camera (theta = sun azimuth 147°) looks straight at the −Z pole.
+- **The UV mapping was rotated 90° relative to the pole axis:** `u = atan2(z,x), v = asin(y/r)` puts the texture's **equator row (v=0.5) on the mesh poles** instead of the equator. At the pole all 256 u-segments converge, so the moon map's equatorial band (darkest rows of the albedo, mean 51.5) is pinched into a vertical band through the object's center → exactly the "Stripe in der Mitte".
+- Proof: a UV-grid render in Blender (from the game's exact camera) showed the v=0.5 marker as a **vertical line through the object**; the game's pixel scan found two vertical color seams (x≈477/925) inside the object; the column profile confirmed the discontinuity.
+
+### Fix (rebuild, not patch)
+- Rebuilt the game mesh (256×128 = 65k tris, same potato recipe + smooth-DEM displacement, watertight) with the **corrected UV convention**: `u = atan2(y,x)/2π+0.5, v = asin(z/r)/π+0.5` → texture poles now sit on the mesh poles (verified: −Z pole → v=0, +Z pole → v=1, ±Y equator → v=0.5).
+- Regenerated the analytic tangent-space normal map with the matching Z-pole parameterization (R mean 0.498 centered, glTF G-flip kept).
+- Re-exported `public/models/asteroid-moon-potato.glb` (7.36 MB, 1 primitive, albedo + normal embedded).
+
+### Verified
+- In-game pixel scans on the default view: **0 column-profile jumps** (no vertical stripe), the two interior color seams are gone, the ASCII render shows a smooth, naturally cratered surface with only the correct sun-side lighting gradient.
+- The default view now shows the moon's south-polar highlands at the center (was: pinched maria band). 735/735 tests green.
+- One early rebuild attempt silently kept the old UVs (my JSON patch didn't apply — the `AsteroidMoonGame` object still carried the old formula); caught by the pole UV spot-check and redone with a clean `exec(open(...))` script.
+
+## v0.73.15 -- Metallic-effect fix on the Moon Potato (POINT 10 / AMBIENT 2 → 5 / 1.0)
+
+**User report:** "der moon potatoe hat nun auf einmal so einen metall effekt fixe das".
+
+### Diagnosis
+- Material is NOT metallic (metalness 0, roughness 0.95, no envMap — verified in the loaded GLB material). The metallic read came from the lighting hardcoded in v0.73.14: POINT 10 + AMBIENT 2 lit the surface from every direction, collapsing the shading contrast — measured object-region std/mean **0.28** (Bennu reference ≈ 1.0) — so the dark regolith read as flat polished metal. A specular-spot A/B (point 10 → 1 → 3) showed only ~30/261k pixels >200 regardless of the point light (that's the sun's F0 glint, not the cause).
+
+### Fix
+- `src/scene/lighting-constants.js`: `POINT_INTENSITY` 10 → **5**, `AMBIENT_INTENSITY` 2 → **1.0** (history comments updated). The directional sun (5.2) now owns the shading gradient; the point fill lifts mid-tones; the ambient floor keeps the unlit side readable (v0.73.6 requirement) without flattening it.
+- **Verified in-browser:** panel defaults POINT 5.00 / AMBIENT 1.00 after fresh boot; Moon Potato contrast ratio 0.38 (was 0.28), mean 52, 16% dark pixels (shadow side readable, not black, not flat). 735/735 tests green, build clean.
+
+---
+## v0.73.14 -- Extracted object-view shading hardcoded as standard (user paste: POINT 10 + AMBIENT 2)
+
+**User request:** the EXTRACTED SETTINGS JSON from the shading panel (sun azimuth 2.5703/elevation 0.178/distance 800/dir 5.2/point 10/#fff8e7, hemi 1.5/#3a3f4a/#4a3528, ambient 2/#ffffff, material identity, camera reset OFF) is to be the game standard.
+
+### Change (single source of truth)
+- `src/scene/lighting-constants.js`: `POINT_INTENSITY` 1.0 → **10**, `AMBIENT_INTENSITY` 0.35 → **2** (+ history comments). The object-view panel's `SHADING_DEFAULTS` derive from these constants, so the panel identity defaults follow automatically — RESET and a fresh boot now land on the tuned look.
+- Everything else in the paste already matched the canonical values (sun angles derive from SUN_DIRECTION, material values are identity, camera reset OFF is the default).
+- **Verified:** panel shows POINT 10.00 / AMBIENT 2.00 as defaults after a fresh boot; the Moon Potato's object-region mean luminance is now **82** with un-touched default lighting (previously dark). 735/735 tests green (shading tests import the constants dynamically), build clean.
+
+---
+## v0.73.13 -- Moon Potato: realistic displacement height + proper object-bake split ("irgendwas passt nicht mit der displacement height… zu detaillierte geometrie… sache vom object baking in blender")
+
+**User report:** in-game the Moon Potato still isn't realistic — the displacement height looks wrong and the game object's geometry is too detailed; pointed at the Blender object-baking workflow.
+
+### Measured problems (multi-angle screenshots + Blender-side metrics)
+- **Displacement height exaggerated ~3×:** the DEM files are deviation-normalized (std ≈ 0.12, range [0.06, 1.0]); with the old Displace strength 2.0 the geometry deviated **±1.0u = ±10% of radius** (clipped at ±1.0). Real Bennu/LOLA craters: depth/diameter ≈ 0.08–0.15 → the largest craters should be ~3–4% of radius deep, not 10%.
+- **Geometry 4× too dense for its content:** 512×256 (262k tris) carried even the sub-mesh detail that a normal map should carry — the classic "detail in the wrong place" of a non-baked pipeline.
+
+### Fix (the object-bake split — geometry carries macro relief, maps carry micro relief)
+- New game mesh **256×128 (65k tris, 4× lighter)** + same potato recipe + Displace with the **heavily blurred DEM (`moon_disp_smooth.png`) at strength 0.6** → only the LARGE craters live in geometry, realistic depth (max ±0.59u ≈ ±5–6% radius; measured depth/diameter ≈ 0.12–0.16 = Bennu range), HF max 0.134 (was 0.36), 0 non-manifold.
+- Analytic sharp-DEM normal map re-generated with **AMP 0.45 → 0.3** (subtle regolith micro-relief, no bake artifacts).
+- Re-exported `public/models/asteroid-moon-potato.glb` (7.36 MB — half the 13.6 MB version).
+- **Verified in-browser:** 65,024 tris loaded, normal map 2048×1024 active, slider still responds (micro-contrast 4.47 → 6.32 at 1×→3×), surface silhouette smooth, watertight. 735/735 tests green, build clean. Multi-angle screenshots taken (vision pipeline flaky this session — pixel metrics + Blender renders used as ground truth).
+
+---
+## v0.73.12 -- NORMAL INTENSITY fix: Moon Potato gets a real normal map ("normal intensity funktioniert nicht")
+
+**User report:** the NORMAL INTENSITY slider in the object-view shading panel does nothing.
+
+### Diagnosis
+- The slider itself works: on the procedural asteroids (which have game normal maps) it changes `normalScale` and micro-contrast measurably (RMS 4.68 → 7.72 at 0×→3×, +65%).
+- The **Moon Potato had NO normal map** (v0.73.10/11 honest pipeline: geometry carries the mid-blur relief) → `normalScale` has nothing to amplify → dead slider on that object.
+- Attempted high→low bake (2M-tri high = low + Subsurf-2 + sharp DEM `moon_disp_8bit.png`): came out with a global tilt (R/G mean 0.245 vs 0.5 neutral, only 0.7% near-flat pixels) — the subsurf smoothing of the low's geometry corrupts the tangent-space reference. Rejected.
+
+### Fix: analytic tangent-space normal map from the sharp DEM (no bake)
+- `artifacts/moon-data/moon_game_normal_2048.png`: computed directly from the sharp LOLA DEM gradient — per texel, the true surface normal of `P(u,v) = (R+h)·(cosφcosλ, sinφ, cosφsinλ)` (game UV convention), dotted into the analytic sphere frame (T = d/dλ, B = d/dφ, N). Full 4096² DEM detail = genuine sub-triangle micro-relief, no bake artifacts.
+- **glTF Y-flip handled:** three.js renders glTF normal maps with `normalScale.y = -1` (OpenGL convention), and the Blender exporter does NOT flip — so the map's green channel is stored pre-inverted (verified: GLB texture == source, corr 1.000; rendering now shows craters as depressions, not bumps).
+- Wired into the Moon Potato material (NormalMap strength 1.0), re-exported `public/models/asteroid-moon-potato.glb` (13.6 MB, normalTexture index 0).
+- **Verified in-browser:** normalMap 2048×1024 loaded, normalScale [1,-1]; micro-contrast on the Moon Potato now 4.52 → **12.78** (+183%) at 0×→3×; screenshot shows a correctly cratered surface. 735/735 tests green, build clean.
+- Also raised the Blender-MCP client/spawn timeouts 120 s → 600 s (long bakes/subsurf ops were hitting the 120 s ceiling).
+
+---
+## v0.73.11 -- Moon Potato game mesh rebuilt: no more south-side displacement chaos ("die andere seite sieht super aus, diese sieht aus wie displacement chaos… kann es sein dass das hires original schlecht uv gemappt wurde?")
+
+**User report:** one side of the in-game Moon Potato looked great, the other looked like displacement-mapping chaos with wrong texturing; suspected bad UV mapping on the hires original.
+
+### Diagnosis (in Blender, live)
+- The UVs were **not broken but rotated**: `create_uvsphere` puts the mesh poles at ±Z, while the equirect UVs use **Y as the latitude axis** (`asin(y/r)`) — the LOLA DEM map is spanned rotated 90° on the sphere. Harmless for smoothness, but combined with the real cause:
+- **DEM aliasing:** the high (522k verts, Subdiv-2 + Displace on `moon_disp_mid.png`, strength 2.0) is smooth, but the old 65k-tri game mesh sampled the same DEM **per vertex** — in the most cratered region (moon's south highlands, lat −55°…−78° = South Pole–Aitken area) the DEM's fine craters alias into spikes. Measured on the old game mesh: HF (neighbor-mean deviation) mean 0.048 / p99 0.238 / max 0.59, spikes clustered at lat −55…−78. The maria side is smooth → "one side super, one side chaos".
+- Decimation attempt (planar dissolve + collapse) produced the classic collapse artifact — 66 verts pulled toward the center (r=0.06, deg=2, needles), 307 non-manifold edges, max HF 8.49. Rejected.
+
+### Fix: rebuild the game mesh with the SAME accepted photoreal recipe
+- Fresh **512×256 UV sphere (131k quads ≈ 262k tris — 4× the old mesh)** + vectorized equirect UVs (`foreach_set`) + identical potato perturbation (freq 0.5, elong 1.32) + **native Displace modifier with `moon_disp_mid.png` (UV, NORMAL, strength 2.0, mid 0.5) applied in place** → regular grid = watertight by construction, no decimation, no aliasing (mesh spacing ≪ mid-blur feature size).
+- **Verified:** 0 non-manifold edges, r 6.78–11.55 (no center verts), HF mean 0.0247 / p99 0.125 / max 0.36 (old: 0.048 / 0.238 / 0.59), moon albedo 2048×1024, rough 0.95, no fake normal (geometry carries the detail).
+- Exported `public/models/asteroid-moon-potato.glb` (9.56 MB, 1 primitive, embedded moon color). In-game: mesh 130,562 verts / 261,120 tris, scale 1, material intact, no console errors, browser-screenshot shows a clean cratered potato silhouette (south view EEVEE render + zoomed ASCII verify smooth continuous surface, no protrusions).
+- 735/735 tests green, build clean. Earlier v0.73.10 server-dedupe still holds (single Vite on 5176).
+
+---
+## v0.73.10 -- Photoreal quality loop + one-server policy ("wirklich fotorealistische auflösung, erst dann game-mesh pipeline")
+
+**User requests:** (1) in-game geometry still too spiky — build REALLY photorealistic resolution in Blender, check with screenshots vs NASA/Google images first, only then the game-mesh pipeline (lower-poly + normal baking); (2) set up a Blender light rig for quality judgment (EEVEE realtime); (3) only ONE game server should run (Freebuff preview + browser = two tasks).
+
+### One-server policy (done first)
+- Killed the stale second Vite dev server (port 5175 from an old session); only `localhost:5176` (current code) remains. The Freebuff preview is registered to 5176.
+
+### Photoreal high-poly in Blender (user watched live)
+- `photor1.py`: 256×128 UV sphere (32k quads) + equirect UVs (game convention) → LOW-frequency potato perturbation (freq 0.5 — the mid-freq fbm of v0.73.9 was what decimate turned into spikes) + Y-elongation → Subdivision Surface (viewport 2 / render 3 → 522k/2M tris) → **native Displace modifier** with the LOLA moon DEM (mid-blur 4096², strength 2.0) → NASA moon-color material.
+- **Light rig** (EEVEE realtime): warm sun (10, Track-To the object, on the camera side → lit side faces camera) + subtle cool fill (0.25) + dark space world. Camera with Track-To at ~57u.
+- **Quality loop (screenshots + pixel metrics vs NASA):** fixed the F12 render showing nothing (camera was mis-aimed → Track-To constraint; too close → 60mm lens at ~57u = 59% frame). Iterated displacement: full-res DEM = speckled grain → heavy blur (radius 6) = too subtle (mean 32 vs Bennu 37, but craters invisible) → **mid blur (radius 3) = smooth regolith + visible crater/boulder relief** (lit 78-130 luminance, EEVEE mean 50.2 == Cycles 50.2 — realtime quality confirmed). NASA refs (Bennu close-up, OSIRIS-REx, Ryugu) downloaded to `artifacts/nasa-ref/`.
+
+### Game-mesh pipeline (only after the quality gate passed)
+- **Key finding:** the high→low normal bake came out FLAT (R-dev 0.000-0.003, even with max_ray_distance 2.5, plain high material, applied modifiers) — because the game low-poly carries the SAME smooth displacement in its geometry, so there is no subdiv-level detail left to bake (the v0.73.9 bake worked only because its low was a DECIMATE of the high, i.e. genuinely lower-res). The honest pipeline: **the geometry IS the detail.**
+- Game mesh: fresh 256×128 sphere (32,768 quads ≈ 65k tris — 2× the old 34k, regular topology = no decimate spikes) + potato + smooth displacement applied in place + moon-color material (rough 0.95, no fake normal) → `public/models/asteroid-moon-potato.glb` (3.68 MB).
+- **Export bug found:** the first export silently included the leftover 522k-tri high (33 MB, 2 primitives) — selection had leaked from the modifier-apply; bulletproof deselect + single-select export = 1 primitive.
+- **Verified in-browser:** mesh in scene (32,514 verts, size 16.3×16×21.2, scale 1, camera dist 26, material 2048×1024 map). Headless captures render everything dark (SwiftShader quirk; moon potato is the brightest entry at 15.2 vs 0.4-5.7 for others) — the real look is in the Blender render + the user's GPU browser.
+
+---
+
+## v0.73.9 -- Moon Potato: real LOLA lunar DEM displacement -> baked low-poly ("Kartoffel mit Mondoberfläche")
+
+**User request:** "asteroiden sehen wie eine kartoffel mit mondoberfläche aus … ich würde eine kartoffelgeometrie erstellen, mit high density, da drauf eine vorbereitete textur als displacement anwenden und dann ein lower poly object daraus baken".
+
+### Source data (public domain, NASA)
+- **LOLA DEM** from the NASA CGI Moon Kit (svs.gsfc.nasa.gov/4720) — 16-bit lunar elevation (5760×2880), real craters/mares. The first 8-bit conversion was broken (all-255 clip); re-derived as deviation-normalized 8-bit `artifacts/moon-data/moon_disp_8bit.png` (dev range ±16-22 km, std 4408 m).
+- **Moon color** (LROC) darkened to regolith range, mean 56 sRGB (2k version embedded in the GLB).
+
+### Pipeline (live in Blender via MCP, user watched)
+- `potato1.py`: 320×200 UV sphere (64k tris) → equirect UVs (game convention) → radial fbm potato perturbation → **real moon crater DEM as per-vertex displacement** (deviation × 0.9u on a radius-8 body ≈ ±11% relief) → decimated low-poly (~34k tris).
+- `potato2.py`: NASA moon color as base color + **tangent-space normal bake high→low** (64k → 34k, 2048²; relief confirmed R-dev 0.087 — vs the flat 0.00 of the old icosphere bakes), wired with strength 1.4.
+- `potato3.py`: GLB export → **`public/models/asteroid-moon-potato.glb`** (7 MB, PNGs embedded).
+
+### Bug fixed during the loop
+- The first potato came out nearly ROUND (17×17×17) — the Y-elongation was applied to the DIRECTION then normalized away. Elongation now applies to the final point (×1.35) → measured in-game 17×17.4×**22.9** (elongated potato silhouette; Blender-Y appears as glTF-Z).
+
+### Game integration (`src/systems/showcase.js` + tests)
+- New showcase entry at catalogue index 5: **"Blender · Moon Potato (LOLA DEM)"** (19 entries total now).
+- `loadBlenderAsteroidGlb(url, texSet)`: **texSet === null keeps the GLB's own baked maps** (moon color + baked normal; verified in-browser 2048×1024 map + 2048×2048 normal, normalScale 1.4 with the correct glTF V-flip). All other Blender entries keep the game texture-set replacement (v0.73.7).
+- `tests/showcase.test.js` updated for the 19th entry (labels, indices +1, GLB magic list now 6 files incl. moon potato). **724/724 tests green, build clean.**
+
+---
+
+## v0.73.8 -- Hemi light functional + Blender MCP live workflow + improved asteroid geometry
+
+**User requests:** "hemi intensity ohne funktion … blender asteroid sieht noch immer nicht wie ein asteroid aus. geometrie, material, mapping — arbeite mit https://www.blender.org/lab/mcp-server/. lass mich zusehen was du in blender machst"
+
+### 1. Hemi-Intensity-Fix (`src/scene/lighting-constants.js`)
+The POINT_INTENSITY=10 (v0.73.6) omnidirectional fill drowned every other fill: lit vs unlit sides measured nearly identical (137.7 vs 127.7) and the hemisphere slider 0-2 was invisible next to a 10-intensity light. **Rebalance:** POINT_INTENSITY 10 → **1.0** (subtle sun-anchored fill), HEMISPHERE_INTENSITY 1.0 → **1.5** (now the PRIMARY shadow-side light), AMBIENT 0.35 kept. Verified live: dragging the HEMI slider 0→2 now visibly changes the shadow side (screenshots), defaults POINT 1.00 / HEMI 1.50 / AMBIENT 0.35 in the panel, lit/unlit contrast restored.
+
+### 2. Blender Lab MCP server wired up (blender.org/lab/mcp-server)
+- **`artifacts/blender-mcp/`** (gitignored): venv (`python3.12`) with the official `blender-mcp` v1.0.0 server (pinned `mcp[cli]<2` — v2 moved FastMCP and broke the package), add-on package copy, `start_blender.py` (loads the add-on via importlib with `submodule_search_locations` — Blender's extension system blocks direct imports of installed extension names — registers the operator classes and explicitly starts the socket server on `localhost:9876`), `launch_blender.sh`, `run_blender.sh`.
+- **`scripts/blender-mcp.mjs`** — minimal stdio JSON-RPC bridge (initialize → notifications/initialized → tools/call; saves FastMCP `image` content to a file). **`scripts/blender-do.mjs`** — ensures Blender is running (relaunches via `open`/nohup if the port is closed — the agent shell kills background jobs between tool calls) then executes one tool call. Blender is launched with `--online-mode` (the add-on refuses to start the server without it) and stays open so the user watches the viewport live.
+- **`.agents/mcp.json`** — registers the blender server for future Freebuff sessions (`BLENDER_MCP_HOST=127.0.0.1` — the connection helper uses an AF_INET socket and `localhost` can resolve to ::1).
+- Verified end-to-end: `get_objects_summary`, `execute_blender_code` (arbitrary bpy code), `get_screenshot_of_window_as_image` all work.
+
+### 3. Improved asteroid geometry (interactive in Blender, exported to the game)
+- **Geometry** (`geom1/geom3.py`): 20,480-tri low mesh rebuilt with (a) sharper crater rims (steep gaussian falloff on the rim ridge), (b) a 40-boulder field of irregular squashed mounds, (c) 2-octave micro relief, on the same hash3/noise3/fbm3 family as the game. 81,920-tri **AsteroidHigh** source (BMesh/operator subdivide — `subdivide_edges` alone doesn't split faces; manual midpoint subdivision duplicated edge verts → used `mesh.subdivide` via full context override instead) for the tangent NORMAL bake (high→low selected-to-active).
+- **Spherical UVs** restored on both meshes (the game's convention U=atan2(z,x)/2π+0.5, V over y-bounds) — geom1 had dropped them.
+- **Bakes** (`bake1/bake3/bake4.py`): albedo/roughness/normal/AO at 1024². The normal map finally has RELIEF (R/G dev ~38 vs the old flat 0). **Known issue:** the GUI-session bake applies the AgX display curve (the scene's view-transform enum is locked NONE/AgX; the headless pipeline bakes raw) — the interactive albedo comes out ~186 sRGB instead of ~55; the headless `generate_asteroid.py` path remains the calibration-correct production path, and the game's loader replaces the maps with its own texture sets anyway.
+- **Export** (`export1.py`): the improved mesh → `public/models/asteroid-spinning_top-42.glb` (2.7 MB, maps embedded). **Verified in the game:** object-view Blender Spinning Top now renders the craggier geometry with the game texture set (screenshot: dark spiky irregular silhouette). 724/724 tests green, build clean.
+
+---
+
+## v0.73.7 -- Blender-GLB material fix: game textures replace the broken baked maps ("der Asteroid sieht einfach nur falsch aus")
+
+**User request:** "schau, das alles sieht einfach nur falsch aus wie der asteroid dargestellt wird. licht, material, textur" (screenshot: black/white banding + shading glitches on the Blender asteroid).
+
+### Root cause (two stacked defects, found by systematic browser + disk forensics)
+
+1. **Baked normal maps are garbage for every icosphere archetype.** The high-poly selected-to-active tangent-space bake silently produced FLAT 128/128/255 maps (byte-identical PNGs across shapes AND seeds — only the capsule worked), and the GLB-embedded copies carried B-channel mean 146 / dev 108 vs the canonical ~255 — sampled as glitchy black/white banding. The tangent-space bake on a smooth, densely-tessellated icosphere is degenerate by construction (tangent Z ≈ face normal ≈ smooth normal); Blender 5.2 removed the old workaround APIs (`calc_normals_split`, `space` → `normal_space`) — the pipeline kept baking wrong maps.
+2. **Baked albedo is ~5× too bright.** v0.73.4-era bakes landed at mean ≈162 sRGB (~0.64) vs Bennu's physical 0.04-0.1 (≈25-55 sRGB). Runtime tinting was useless — ACES saturates so hard that even tint 0.03 (near-black) still rendered mean 63 vs the accepted procedural 36. The pipeline now bakes darker (albedo mean 43-60 sRGB across all 5 archetypes, re-baked `artifacts/blender/run-v0737.sh`), but the load-time replacement makes the baked albedo moot.
+
+### Fix: `src/systems/showcase.js` — apply the game's PROVEN texture sets at GLB load
+
+The 20k-tri baked geometry carries the macro relief itself (no normal map needed for the silhouette); the game's realistic texture sets (darker albedo + normalMap @ normalScale 1.5 + roughness — the exact combination behind the accepted procedural look) add the regolith micro-shadows. `applyRealisticTextures(material, texSet)` (exported from `src/entities/asteroid.js`; cache-private texture getters already existed) is now called per-mesh in `loadBlenderAsteroidGlb` with each archetype's 1:1 texSet (1 Bennu/carbonaceous, 2 Itokawa/stony, 3 basalt, 4 Eros/ice-rock, 5 nickel-iron). The tangent frames match because the Blender bake uses the game's spherical UV convention (U = atan2(z,x)/2π+0.5, V over y-bounds), so three.js derives identical tangents on both meshes. Measured before/after in the browser: dark% 1.3 → 8.3, std 17.8 → 23.7 — matching the accepted procedural (26.4/21.9); the black/white banding is gone.
+
+**Bug found while verifying (the "empty material" mystery):** `loadBlenderAsteroidGlb(url)` referenced `texSet` from the caller's scope — a `ReferenceError` on every Blender entry, swallowed by the catch → cached null → entry stayed an invisible empty wrapper (the object view showed nothing). The loader now takes `texSet` explicitly (`loadBlenderAsteroidGlb(url, texSet)`), the catch logs the real error permanently (no more silent nulls), and the diagnostic scripts (`__tint-sweep`, `__lever-test`, `__verify-blender-fix`, `test-normal-invert`, `analyze-glb-maps`) were removed.
+
+Verified in the browser: all 5 Blender entries (catalogue 5-9) load with map + normalMap + roughnessMap, render in the accepted procedural look (screenshots: Spinning Top, Rubble Pile), zero console errors, GLB + embedded textures HTTP 200. 724/724 tests green, build clean.
+
+---
+
+## v0.73.6 -- Fill/ambient raised + sun point intensity 10 (unlit sides no longer black)
+
+**User request:** "setze sun point intensity auf 10. das fill und ambient light zeigt fast keine wirkung. die unbeleuchtete seite der objekte bleibt immer dunkel"
+
+`src/scene/lighting-constants.js` (the shading panel picks the new values up automatically — its defaults import these constants):
+
+- **POINT_INTENSITY 0.90 → 10** (explicit user value). The sun-anchored PointLight (distance:0, decay:0) is now a strong omnidirectional fill — every sun-facing surface visibly lit by it, while the DirectionalLight still owns shadow casting + the hard lit/shaded edge.
+- **HEMISPHERE_INTENSITY 0.22 → 1.0.** The hemisphere SKY color is dark (#3a3f4a ≈ 0.24 luminance), so 0.22 intensity delivered only ~0.05 of effective fill — that's why the fill "zeigte fast keine wirkung". 1.0 gives a clearly visible sky→ground gradient on the unlit hemisphere.
+- **AMBIENT_INTENSITY 0.08 → 0.35.** The pure-white ambient floor lifts the unlit side off black (~0.35 × albedo): no visible surface reads pitch-black in gameplay anymore, while the sunlit side stays clearly brighter.
+
+Verified in the browser (object view, Blender spinning-top): the unlit hemisphere (camera mirrored across the origin) now shows the full albedo texture + relief readable instead of near-black; the sunlit side keeps its contrast (ACES rolls the point-light boost off without blowing out the lit side). 724/724 tests green, build clean.
+
+**Post-verify bugfix ("es ist buggy"): tuning leaked into gameplay.** `space-lighting`'s per-frame `update()` only re-derives the sun POSITION — it never resets intensity/color — so any value tuned in the object view (DIR 8.5, red tint, ...) persisted into the game after exiting WITHOUT pressing RESET. `src/main.js` now listens for `showcase:inactive` and calls `shadingPanel.resetAll()`: leaving the object viewer always restores canonical lighting + material originals (verified: 8.5 → 5.2, tint #ff0000 → #ffffff on exit). Also verified non-regressions: headless capture darkness is the pre-existing SwiftShader artifact (Aug-7 captures mean 13.5 < today's 25.4 — the new lighting is ~2× brighter, not darker); the left debug column in object view is intentional (see styles.css `body.showcase-active` comment); the persisted camera-reset pref from testing was cleared — fresh boot defaults OFF with the camera kept across switches.
+
+---
+
+## v0.73.5 -- Object-view shading tuner panel + camera reset-on-switch toggle
+
+**User request:** "wir brauchen im object view statt ai live tuner fenster ein fenster wo man alle möglichen parameter zum shading einstellen kann wie zb parameter der sonne, umgebungslicht, materialeigenschaften des jeweilig dargestellten objekte plus button zum extrahieren der settings damit ich sie dir zum einbauen geben kann. auch gehört gefix: wenn ich zwischen asteroiden umschalte, hüpft die kamera immer auf ausgang. sie soll aber so bleiben - am besten mach das mit einem toggle selektierbar. reset on/off"
+
+### Shading tuner panel (replaces the AI Live Tuners in object view)
+
+- **`src/ui/shading-panel.js` (NEW)** — `createShadingPanel({ lighting, getMaterials, getObjectInfo, getCameraReset, setCameraReset })` → `{ mount, dispose, applyFrame, resetAll, getSnapshot, exportSnapshot, setValue }`. Four sections, mirroring the game's canonical values from `src/scene/lighting-constants.js` as identity defaults:
+  - **SUN:** azimuth (0-360°, default = SUN_DIRECTION's spherical azimuth 147°), elevation (default 10°), distance (default 800u), directional intensity (5.2), point intensity (0.90), sun color (#fff8e7) — live-applied to the DirectionalLight position/intensity/color, PointLight, and the visible sun disc.
+  - **FILL / AMBIENT:** hemisphere intensity (0.22), sky (#3a3f4a), ground (#4a3528), ambient intensity (0.08), ambient color (#ffffff).
+  - **MATERIAL (current object):** albedo tint (multiplies the ORIGINAL color — never clobbers per-material colors), roughness, metalness, normal intensity (magnitude scaling that preserves the Y sign of the game's glTF normal flip), emissive intensity. Works on any material type via property sniffing; ships/powerups degrade gracefully.
+  - **CAMERA:** RESET ON SWITCH checkbox (see below).
+  - **EXTRACT JSON** — serializes `{ source, note, object {index,label}, sun, fill, material, camera }` to console + clipboard + an inline read-only textarea (the `EXTRACTED SETTINGS` disclosure), so the user can paste the tuned values to the agent to hardcode.
+- **Per-frame apply:** the space-lighting system re-derives sun position/intensity/color from the frozen constants every tick, so a one-shot mutation would be overwritten. The panel registers a frame hook (`showcase.setFrameHook(() => panel.applyFrame())`) that re-applies the override bag AFTER `updateLighting` each frame — the override always wins. While the object viewer is inactive the hook never runs, so the game keeps canonical lighting. Material overrides are applied ONLY for keys the user actually changed (dirty-key tracking) — the identity defaults must never clobber a material's own values (e.g. the ship's engine glow would die if emissiveIntensity 0 were applied unconditionally). First contact with a material snapshots its originals into a WeakMap; RESET restores every touched material (including the shared cached Blender-GLB materials) + clears the dirty set.
+- **Hosting:** the panel lives in the SAME right-side column as the AI Live Tuners (`index.html` `[data-shading-root]`); `main.js` swaps visibility on `showcase:active`/`showcase:inactive` (shading visible + tuners hidden in object view, reverse in game). Not gated by `AI_TUNING_ENABLED` (rendering tool, not AI tool) — the disabled branch now keeps `#ai-tuners-column` (removes only the AI roots). DOM reuses the `.ai-tuner__*` BEM classes; new `.shading-panel__*` classes cover the wrapper/color rows/checkbox/info/extract box.
+
+### Camera reset-on-switch toggle
+
+- **`src/systems/showcase.js`** — `resetOrbitOnSwitch` now defaults **OFF**: switching objects KEEPS the user's orbit/zoom exactly (the pre-v0.73.5 behavior of re-framing every switch was the "camera hüpft auf ausgang" complaint). `justActivated` still forces ONE default framing on entry into the mode so the first object is always framed cleanly. Toggle ON restores the old per-switch re-framing and re-frames the current object immediately. Persisted in localStorage (`showcaseResetOrbitOnSwitch`); exposed via `getResetOrbitOnSwitch()` / `setResetOrbitOnSwitch(v)` for the panel + automation. New API: `getCurrentMaterials()` (unique materials of the current object's subtree) + `setFrameHook(fn)`. `collectMaterials` extracted as a pure exported helper.
+- **Capture loops updated:** `scripts/showcase-capture.mjs` + `scripts/ssao-ab.mjs` now call `setResetOrbitOnSwitch(true)` explicitly — per-object screenshots need default framing regardless of the user's local preference.
+
+### Verification
+
+- **Tests:** `tests/shading-panel.test.js` (NEW, 15 tests: spec/group invariants, pure helpers, defaults == canonical lighting on a real `createSpaceLighting()`, material override/reset, export shape) + 6 new showcase tests (toggle keep/reframe, `getCurrentMaterials`, `collectMaterials`). **724/724 green, build clean.**
+- **Browser (live):** panel renders in object view with all 16 controls + info line; DIR INTENSITY 8.5 → `directionalLight.intensity` 8.5 live; checkbox → `getResetOrbitOnSwitch()` true; EXTRACT fills the textarea + console with the full JSON (incl. the dragged value); RESET restores 5.2 and leaves the camera toggle untouched; camera stays across switches (reset OFF) and re-frames at dist 7 (ON); exiting object view swaps back to the AI tuners + canonical 5.2 lighting.
+
+---
+
 ## v0.73.3 -- Blender asteroid pipeline fixed (broken geometry + missing textures)
 
 **User request:** "wenn du vom object view, blender baked asteroid nun einen screenshot machst, sieht du, dass der kaputt aussieht. geometrie ist falsch und texturen fehlen total. ... wir brauchn ein bisschen ambient light weil alles nicht beleuchtete im schwarz absäuft."

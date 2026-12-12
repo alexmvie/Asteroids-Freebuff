@@ -25,6 +25,42 @@ Third-party assets used in this project, with their required attribution.
 
 **License / attribution:** user-generated for this project. No third-party license required; credit to "Nano Banana (Google Gemini)" is appreciated in any downstream distribution.
 
+## Real asteroid shape models — `public/models/asteroids/*.glb`
+
+**Subject:** the five asteroid bodies the game field is built from (v0.79.0). Every body keeps its **real photographic albedo** (and, at build time, its real normal map).
+
+| Game shape | Body | Mission / instrument | Public source |
+|---|---|---|---|
+| `spinning_top` | (101955) Bennu | OSIRIS-REx OLA v21 shape model | NASA SVS 5069: `bennu_OLA_v21_PTM_very-high.glb` (geometry, near tier) + science.nasa.gov `Bennu_1_1.glb` (photo albedo) |
+| `rubble_pile` | (25143) Itokawa | Hayabusa shape model | NASA 3D Resources `Itokawa_1_1.glb` |
+| `elongated_potato` | (433) Eros | NEAR Shoemaker shape model | NASA 3D Resources `Eros_1_10.glb` |
+| `craggy_rock` | Phobos | Mars Express / MOLA model | NASA 3D Resources `24878_Phobos_1_1000.glb` |
+| `cratered_potato` | (4) Vesta | Dawn FC HAMO model | NASA 3D Resources `Vesta_1_100.glb` |
+
+**Download URLs** (public domain):
+
+```
+https://svs.gsfc.nasa.gov/vis/a000000/a005000/a005069/bennu_OLA_v21_PTM_very-high.glb
+https://assets.science.nasa.gov/content/dam/science/psd/solar/2023/09/b/Bennu_1_1.glb
+https://assets.science.nasa.gov/content/dam/science/psd/solar/2023/09/i/Itokawa_1_1.glb
+https://assets.science.nasa.gov/content/dam/science/psd/solar/2023/09/e/Eros_1_10.glb
+https://assets.science.nasa.gov/content/dam/science/psd/mars/resources/gltf_files/24878_Phobos_1_1000.glb
+https://assets.science.nasa.gov/content/dam/science/psd/solar/2023/09/v/Vesta_1_100.glb
+```
+
+**Processing** (all offline, reproducible): `scripts/blender/build_asteroid_library.py` imports each GLB, normalizes it to a unit radius, caps the geometry at 260 k triangles, builds 3 shape variants (identity + 2 low-frequency normal-direction warps), and decimates each variant to 4 LOD tiers (280 / 1100 / 4000 / 10 000 triangles) with smooth shading. Every tier gets spherical UVs, the real photographic albedo is baked onto them (768×384 equirect), and the other two variants use the same map rolled by a third and two thirds of a turn, so the texture does not repeat. A tangent-space normal map (512×512) is baked per variant from the warped high-poly mesh, so the OLA boulder relief survives at every tier. Output: one GLB per archetype, 12 meshes + 3 materials (albedo + normal each).
+
+**Bennu near tier:** the geometry comes from the 322 MB `bennu_OLA_v21_PTM_very-high.glb` (17.9 M triangles, no UVs, no textures). It is decimated to the 260 k bake cap, and the photo albedo is transferred from the textured 2.7 k-triangle `Bennu_1_1.glb` by a selected-to-active bake.
+
+```sh
+blender -b --python scripts/blender/build_asteroid_library.py -- \
+  --src /path/to/nasa-glbs --out public/models/asteroids
+```
+
+**License:** NASA-produced media and PDS/USGS shape models are in the **public domain** (NASA Media Usage Guidelines; USGS Astropedia marks the mosaics "public domain"). Credit the missions above when redistributing.
+
+The normal maps that ship inside the source GLBs are NOT used: they are baked for the original mesh and decimation invalidates their tangent basis. The GLBs therefore carry maps re-baked by the script against the spherical UVs of the final mesh.
+
 ## Asteroid PBR texture set — `public/textures/asteroid-{albedo,normal,roughness,bump}.png`
 
 **Subject:** rocky asteroid PBR texture set used by the `MeshStandardMaterial` on every asteroid body (noisy icosphere + capsule). The user provided a single 2048×2048 atlas which is split into 4 separate textures at build time.

@@ -63,14 +63,44 @@ function pickNebulaUrl() {
  *   updateCamera: (dt?: number) => void,
  * }}
  */
+/**
+ * True when the page was opened for canvas capture (`?capture=1`, which
+ * the recording scripts append) or for the object-viewer screenshot loop
+ * (`?showcase`). Both need `preserveDrawingBuffer`, because
+ * `canvas.toDataURL()` reads a buffer that is already cleared otherwise.
+ * Playwright's `page.screenshot()` does NOT need it — that captures the
+ * compositor output.
+ *
+ * SSR-safe: returns false when there is no `window`.
+ */
+function wantsCanvasCapture() {
+  if (typeof window === 'undefined' || !window.location) return false;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return params.has('capture') || params.has('showcase');
+  } catch {
+    return false;
+  }
+}
+
 export function createScene({ canvas } = {}) {
   // --- Renderer ----------------------------------------------------------
+  // v0.76.0 — `preserveDrawingBuffer` is now OPT-IN. It forces the browser
+  // to keep a copy of every frame's drawing buffer, which costs GPU
+  // bandwidth and a copy per frame. Only the canvas-capture path needs it
+  // (see `wantsCanvasCapture` above), so the game runs without it.
   const renderer = new THREE.WebGLRenderer({
     antialias: true,
     canvas,
     powerPreference: 'high-performance',
-    preserveDrawingBuffer: true,
+    preserveDrawingBuffer: wantsCanvasCapture(),
   });
+  // v0.76.0 — manual render-info reset. With `autoReset` on, every
+  // `renderInstance.render()` clears the counters, so after a multi-pass
+  // frame (shadow pass + SSAO chain + main pass) the counts would show
+  // only the LAST pass. main.js calls `renderer.info.reset()` once before
+  // the first pass and reads the totals after the last one.
+  renderer.info.autoReset = false;
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setClearColor(0x05060c, 1);
@@ -406,6 +436,11 @@ export function createScene({ canvas } = {}) {
     renderer,
     scene,
     camera,
+    // v0.77.0 — true when the page runs for canvas capture (`?capture=1`
+    // / `?showcase`). main.js uses it to pin the render resolution and
+    // switch the adaptive controller off, so screenshots stay sharp and
+    // reproducible.
+    capture: wantsCanvasCapture(),
     starfield,
     nebula,
     nebulaDebug,

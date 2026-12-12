@@ -203,9 +203,9 @@ export const TUNER_SPECS = Object.freeze({
   // Powerup -------------------------------------------------------------
   powerupMaxChaseDist: {
     label: 'POWERUP MAX',
-    min: 50, max: 500, step: 10,
+    min: 50, max: 800, step: 10,
     format: (v) => `${Math.round(v)}u`,
-    help: 'Beyond this, AI ignores the pickup entirely.',
+    help: 'Beyond this, AI ignores the pickup entirely (default 600 covers the whole visible bubble).',
     guideType: 'circle',
   },
   // v0.56.0: pirate aggression distance.

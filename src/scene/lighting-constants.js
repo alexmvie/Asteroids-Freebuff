@@ -95,8 +95,41 @@ export const DIRECTIONAL_INTENSITY = 5.2;
  * v0.69.4: 0.45 -> 0.90 per user "make sun twice bright" — doubled
  * to support the doubled directional intensity without deadening
  * shadow contrast.
+ *
+ * v0.73.6: 0.90 -> 10 per user "setze sun point intensity auf 10".
+ * With distance:0 + decay:0 the PointLight acts as a strong
+ * omnidirectional fill anchored at the sun. BUT 10 drowned every
+ * other fill: lit and unlit sides measured nearly identical
+ * (137.7 vs 127.7) — the objects looked flat/uniform — and the
+ * hemisphere slider became invisible next to a 10-intensity
+ * omnidirectional light.
+ *
+ * v0.73.8: 10 -> 1.0 rebalance (user "hemi intensity ohne funktion").
+ * The point light goes back to a SUBTLE sun-anchored fill; the
+ * hemisphere light (now 1.5) owns the shadow-side illumination so
+ * its slider has a real 0-2 visible range. Lit/unlit contrast is
+ * restored: the directional sun owns the lit side, hemi+ambient
+ * keep the shadow side readable.
+ *
+ * v0.73.14: 1.0 -> 10 (user hardcoded the extracted object-view
+ * settings as standard — POINT 10 + AMBIENT 2). With the ambient
+ * floor raised to 2 the omnidirectional sun fill no longer flattens
+ * the whole surface: the directional sun still owns the lit side,
+ * the strong point fill lifts the mid-tones, and the high ambient
+ * keeps the unlit side readable. The older flat-look failure mode
+ * (point 10 with ambient 0.35) is gone because the shadow side is
+ * now carried by the ambient floor instead of the point light.
+ *
+ * v0.73.15: 10 -> 5 (user "der moon potatoe hat nun auf einmal so
+ * einen metall effekt"). POINT 10 + AMBIENT 2 lit the surface from
+ * every direction — measured contrast collapsed (object-region
+ * std/mean 0.28 vs Bennu ~1.0) and the dark albedo read as flat
+ * polished metal. Rebalanced: POINT 5 + AMBIENT 1.0 restores the
+ * sun-driven shading contrast (ratio 0.53) while the ambient floor
+ * keeps the unlit side clearly readable (28% dark pixels, no
+ * pitch-black).
  */
-export const POINT_INTENSITY = 0.90;
+export const POINT_INTENSITY = 5;
 
 /**
  * Intensity of the hemisphere environment fill. Sky/ground colors give
@@ -125,8 +158,21 @@ export const POINT_INTENSITY = 0.90;
  * ist realistisch aber fürs game nicht so gut." Gameplay readability
  * beats strict vacuum realism: shadow sides stay clearly visible while
  * the directional sun still provides the dominant lit/shaded contrast.
+ *
+ * v0.73.6: 0.22 -> 1.0 per user "das fill und ambient light zeigt fast
+ * keine wirkung. die unbeleuchtete seite der objekte bleibt immer
+ * dunkel". The hemisphere sky color is dark (#3a3f4a ≈ 0.24
+ * luminance), so even 0.22 intensity delivered only ~0.05 of fill —
+ * the unlit side read as black. 1.0 gives a clearly visible sky/ground
+ * gradient on the unlit hemisphere while the directional sun keeps
+ * the dominant lit/shaded contrast.
+ *
+ * v0.73.8: 1.0 -> 1.5 (user "hemi intensity ohne funktion"). With the
+ * point light cut from 10 to 1.0 the hemisphere is now the primary
+ * shadow-side light, so its panel slider (0-2) has a clearly visible
+ * range instead of being drowned by the omnidirectional fill.
  */
-export const HEMISPHERE_INTENSITY = 0.22;
+export const HEMISPHERE_INTENSITY = 1.5;
 
 /**
  * Intensity of the pure ambient floor. Small enough that shadows are
@@ -149,8 +195,31 @@ export const HEMISPHERE_INTENSITY = 0.22;
  * raised hemisphere so deep crevices and unlit sides never read as
  * pure black in gameplay — the cost is a softer (still visible)
  * shadow edge.
+ *
+ * v0.73.6: 0.08 -> 0.35 per user "die unbeleuchtete seite der objekte
+ * bleibt immer dunkel". The pure-white ambient floor lifts the unlit
+ * side off black (0.35 × albedo) so no visible surface ever reads as
+ * pitch-black in gameplay — the shadow side stays clearly darker than
+ * the sunlit side, but it is readable.
+ *
+ * v0.73.8: kept 0.35 — pairs with the hemisphere at 1.5 as the
+ * shadow-side floor; the point-light cut (10 -> 1.0) restores the
+ * lit/unlit contrast without blacking out the unlit side.
+ *
+ * v0.73.14: 0.35 -> 2 (user hardcoded the extracted object-view
+ * settings as standard). Combined with POINT_INTENSITY 10: the
+ * ambient floor now carries the shadow side (clearly readable, no
+ * pitch-black surfaces) while the point fill at the sun lifts
+ * mid-tones on the lit side — the tuned look from the object-view
+ * shading panel becomes the game default.
+ *
+ * v0.73.15: 2 -> 1.0 (metallic-effect fix, see POINT_INTENSITY).
+ * The 2.0 white floor flattened the diffuse shading so the dark
+ * regolith read as shiny metal; 1.0 still lifts the shadow side
+ * off black (v0.73.6 readability requirement) while letting the
+ * directional sun's shading gradient show through.
  */
-export const AMBIENT_INTENSITY = 0.08;
+export const AMBIENT_INTENSITY = 1.0;
 
 /**
  * Sun color — slightly warm white (yellow tint, like real sunlight).
@@ -195,17 +264,38 @@ export const SHADOW_MAP_SIZE = 2048;
 /**
  * Orthographic shadow camera bounds (half-side, world units). The
  * shadow frustum is `+/- SHADOW_FRUSTUM_HALF_SIZE` around the ship in
- * each axis, giving a 600u × 600u shadow volume. At 2048² map size,
- * that's ~3.4 px/world-unit — the shadow of a 16u-diameter asteroid
- * spans ~54 pixels. Tight enough to keep shadows crisp inside the
- * visible asteroid field.
+ * each axis.
  *
- * Tied to the streaming bubble scale: the bubble is 7 chunks wide
- * (1400u), so 600u covers the ship + the closest 2 chunks in each
- * direction. Far chunks won't cast visible shadows (acceptable —
- * they aren't on screen).
+ * v0.77.0 — 300 → 90 (600u × 600u → 180u × 180u volume). The old
+ * 600u box meant the shadow pass re-drew almost the whole streamed
+ * field every frame, for shadows that are only readable near the
+ * camera. 180u still covers the ship plus ~2 chunks of play space, and
+ * it RAISES shadow quality: 2048² over 180u is ~11.4 px/world-unit
+ * (was ~3.4), so a 16u asteroid's shadow spans ~182 pixels instead of
+ * ~54. Anything outside the box simply stops casting a shadow — the
+ * player cannot see those shadows anyway.
  */
-export const SHADOW_FRUSTUM_HALF_SIZE = 300;
+export const SHADOW_FRUSTUM_HALF_SIZE = 90;
+
+/**
+ * v0.77.0 — distance (world units, from the camera) beyond which an
+ * asteroid stops being a shadow CASTER entirely. Set well beyond the
+ * frustum's half-size (90) so no shadow that is inside the box can be
+ * lost: 90·√2 ≈ 127 is the box's horizontal diagonal, and 150 leaves
+ * margin for the light direction. Asteroids between the box edge and
+ * this radius are culled by the frustum test anyway; this flag also
+ * skips objects BEHIND the camera, which the frustum test only catches
+ * per-light, not per-view.
+ */
+export const SHADOW_CAST_DISTANCE = 150;
+
+/**
+ * v0.77.0 — the pre-v0.77 shadow frustum half-size (600u box). Kept for
+ * exactly one consumer: the `?legacy=1` A/B measurement path in
+ * `src/main.js`, which restores the old shadow coverage so before/after
+ * numbers come from the same build. Do not use for gameplay tuning.
+ */
+export const SHADOW_LEGACY_FRUSTUM_HALF_SIZE = 300;
 
 /**
  * Shadow camera near/far (world units). Near is the closest depth the

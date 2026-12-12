@@ -44,7 +44,19 @@ type AsteroidSpec = {
   spin: number;        // rad/s
   velocity: Vec3;      // ambient drift
   seed: number;        // for procedural mesh variation
+  shape?: string;      // one of SHAPE_TYPES (v0.79.0 also selects the
+                       // real NASA model archetype; see SPEC §13)
 };
+
+// v0.79.0 — SHAPE_TYPES → model archetype (src/entities/asteroid-models.js):
+//   spinning_top → Bennu · rubble_pile → Itokawa · elongated_potato → Eros
+//   craggy_rock → Phobos · cratered_potato → Vesta
+// 3 variants x 4 LOD tiers (280 / 1100 / 4000 / 10000 tris, near tier at
+// 10u). Every variant owns its material (own rolled albedo + own baked
+// normal map), so the texture does not repeat per variant. Geometry +
+// material are shared per (archetype, variant, LOD); only the transform
+// (radius, stretch, tilt) is per asteroid, so `seed` stays the only source
+// of per-asteroid variation.
 
 type Chunk = {
   id: ChunkId;
@@ -118,7 +130,10 @@ function generateChunk(id) {
     asteroids.push({
       id: `${id.cx}-${id.cz}-${i}`,
       position: { x: (id.cx + rng()) * CHUNK_SIZE, y: 0, z: (id.cz + rng()) * CHUNK_SIZE },
-      radius: sizeRadius(size),
+      // v0.81.0 — tier base x deterministic per-asteroid jitter
+      // (0.55..1.6 normal tiers, 0.75..1.25 HUGE), so one tier spans a
+      // size continuum instead of one fixed radius.
+      radius: sizeRadius(size) * radiusJitter(seed, size),
       size, axis: randomUnitVec3(rng), spin: lerp(0.1, 0.8, rng()),
       velocity: randomDriftVec3(rng, MAX_ASTEROID_DRIFT),
       seed: (rng() * 1e9) | 0,
@@ -169,6 +184,105 @@ ship position (x, z)
 - Spatial hash lookups are O(1) per query → collision broad-phase is O(asteroids in nearby cells), trivially real-time.
 - Chunk regen on first entry: ~50µs. Subsequent entries from `recentlyGone`: ~0µs.
 - Allocations during gameplay: zero in steady state (use object pools for entities).
+
+### 8.1 v0.76.0 — hot paths + measurement hook
+
+Four code-level fixes plus one measurement hook. **No profiler run yet**, so these are correctness/robustness fixes, not a claimed speedup.
+
+1. **`preserveDrawingBuffer` is opt-in.** `src/scene.js` enables it only when the URL has `?capture=1` or `?showcase` (`wantsCanvasCapture()`). It forces a drawing-buffer copy per frame and only the canvas-capture scripts need it — both now append the flag. Playwright's `page.screenshot()` captures the compositor output and does not need it.
+2. **`spheresOverlap` no longer allocates per test.** The exported object-shaped function delegates to a private `overlapXYZ(ax, ay, az, ar, bx, by, bz, br)` that takes scalars. Every per-frame call site passes numbers. The O(n²) asteroid pair sweep used to build two `{x,y,z,r}` literals per tested pair (~90K objects/frame at ~300 asteroids).
+3. **One spatial hash per frame, used by every query.** The asteroid↔asteroid pair pass joins the powerup/bullet/ship queries on the same hash (it was the last O(n²) sweep). Resolve-push staleness is bounded by cell size (16u) and only positions move, so the index mapping stays valid for the rest of the frame.
+4. **Draw-call counter.** `renderer.info.autoReset = false` + one manual `renderer.info.reset()` per frame → `info.render.calls` totals the shadow pass, the SSAO chain and the main pass. Surfaced as the `DRAW CALLS` row in the debug HUD. Interpretation: draw-call bound → batch/instance the field; fill-rate bound → lower the pixel ratio.
+5. `countSceneGeometry` (full scene traversal for the Verts/Tris rows) runs every 30 frames and caches its result.
+
+### 8.2 v0.77.0 — adaptive render resolution + bounded shadow pass
+
+#### Adaptive resolution
+
+`src/systems/adaptive-resolution.js` owns the render scale;
+`src/scene/resolution-constants.js` owns the numbers.
+
+- The drawing buffer is `devicePixelRatio × scale`, capped at 2. The canvas keeps its CSS size, so the game always fills the window. The HTML HUD is not canvas content and never loses sharpness.
+- The controller times its own `update()` calls. The render loop's `dt` is clamped to 1/30s and cannot measure frame time.
+- Decision loop: a time-based window (`ADAPTIVE_SAMPLE_MS = 500ms`, at least 2 frames) → average frame time. Above `60fps × 1.25` step the scale down by 0.1; below `60fps × 0.92` need two consecutive windows to step up. Dead band + 800ms cooldown = no vsync oscillation. One outlier frame is clamped to 250ms; only gaps over 2000ms are discarded as a tab switch.
+- Range `[0.5, 1.0]`. Floor = 25% of the base pixels.
+- **Capture is exempt:** `?capture=1` and `?showcase` call `setFixedPixelRatio(2)` and disable the controller, so screenshots and recordings are sharp and reproducible. `wantsCanvasCapture()` also drives `preserveDrawingBuffer`.
+- A scale change must re-sync the postprocessing chain: `ssao.syncResolution()` sets the composer pixel ratio and resizes the GTAO targets. Without it the SSAO chain would keep rendering at the boot resolution.
+- Manual override for tuning: `window.RENDER_SCALE = 0.8` pins a scale, `= null` returns to automatic. Live state: `window.__perf.resolution`.
+
+#### Bounded shadow pass
+
+- `SHADOW_FRUSTUM_HALF_SIZE` 300 → 90: 600u × 600u → 180u × 180u. Same 2048² map now covers 180u, so texel density rises from ~3.4 to ~11.4 px/world-unit.
+- `SHADOW_CAST_DISTANCE = 150`: asteroids further than that from the camera stop being shadow casters (`castShadow` flipped once per crossing in `asteroid.js`).
+- `lighting.setShadowRange(halfSize)` changes the coverage at runtime (used by the A/B path).
+
+#### Measurement tooling
+
+- **`scripts/perf-compare.mjs`** — loads the same build three times (`?legacy=1`, no flag, `?capture=1`) at a fixed viewport and device pixel ratio, presses a key so every run sits at the same PLAYING spawn (the DEMO AI would move the camera and change the visible field), then reports median/min draw calls, drawn triangles, scene verts/tris, the chosen scale, the drawing-buffer size and fps. A second phase flips one lever at a time inside ONE page and measures that page's own `requestAnimationFrame` rate, which is the cleanest A/B a headless browser can give. `--no-ab` skips the second phase. Requires a running server (`npm run preview` or `npm run dev`).
+- **`window.__perf`** — live snapshot, one object mutated in place (no per-frame allocation): `mode` (`adaptive` | `capture` | `legacy`), `state`, `drawCalls`, `drawnTris`, `sceneVerts`, `sceneTris`, `asteroids`, `resolution` (`scale`, `pixelRatio`, `basePixelRatio`, `width`, `height`, `pixels`, `avgFrameMs`, `reason`).
+- **Debug HUD rows** — `Draw calls` (added in v0.76.0), `Draw tris`, `Res scale`, `Pixels`. `Res scale` and `Pixels` sit high in the column so they stay visible without scrolling.
+- **`?legacy=1`** — the A/B switch INSIDE the same build: fixed resolution (controller off, base pixel ratio), the old 600u shadow box (`SHADOW_LEGACY_FRUSTUM_HALF_SIZE`) and every asteroid casting again (`setAsteroidShadowCastDistance(Infinity)`). Nothing else changes, so before/after numbers come from one artifact.
+
+#### Measurement (v0.77.0, headless Chromium, 1280×800 @ deviceScaleFactor 2, PLAYING at spawn, same build)
+
+| run | draw calls (median/min) | drawn tris | scene verts | scale | drawing buffer | fps |
+|---|---|---|---|---|---|---|
+| `?legacy=1` (pre-v0.77 behaviour) | 82 / 79 | 61,479 | 902,971 | 1.00 | 2560×1600 (4.10M px) | 2.1 |
+| adaptive (new) | 136 / 74 | 61,387 | 902,921 | 0.50 | 1280×800 (1.02M px) | 2.1 |
+| `?capture=1` | 83 / 80 | 61,707 | 902,971 | 1.00 (fixed) | 2560×1600 | 2.0 |
+
+Same-page lever A/B (one page, one variable at a time, in-page `requestAnimationFrame` rate):
+
+| lever | pixels | fps |
+|---|---|---|
+| scale 1.00 | 4,096,000 | 7.4 |
+| scale 0.50 | 1,024,000 | 11.1 (+50%) |
+
+**Result — honest:** the resolution lever works (4× fewer pixels, +50% frame rate on the software rasterizer). The shadow-frustum lever does **not** measurably reduce draw calls: 82 calls at range 300 with 469 casters vs 81 calls at range 90 with 15 casters, and disabling `shadowMap` entirely saves only 1–2 draw calls. three.js already bounds the caster pass by the main camera's visible list plus its own frustum, so the caster pass is ~1–3 draws in this sparse field; the visible shadow cost is per-fragment shadow-map sampling, which a smaller frustum cannot reduce (disabling shadows entirely did lift fps by 25–48%). The frustum change is kept for texel density and to bound the shadow volume in denser scenes, not as a speed win. Headless fps is SwiftShader (software), so absolute fps is not representative of a real GPU.
+
+### 8.3 v0.80.0 — collision matrix and physical response
+
+Every moving body now collides with every other body that can physically touch it, and every hit has a consequence. "Consequence" means a momentum exchange first, a damage event second — not "delete one of them".
+
+#### Matrix
+
+| pair | detection | response |
+|---|---|---|
+| bullet ↔ asteroid | `findBulletHits` (discrete + swept XZ, hash broad-phase) | bullet despawns, asteroid splits, score + power-up drop |
+| bullet ↔ ship | `findBulletShipHits` (both pools vs all ships) | bullet despawns, hull damage (shield-aware), pirate −1 HP |
+| asteroid ↔ asteroid | `findAsteroidPairs` (hash) | mass-weighted separation + elastic bounce, restitution 0.5 |
+| ship ↔ asteroid | `findShipAsteroidHits` (hash) | full separation push, two-body impulse (rock mass = r³, restitution 0.35), damage = `impactDamage(closingSpeed)` |
+| ship ↔ ship | `findShipPairs` (hash) | mass-weighted separation + momentum exchange (restitution 0.6), ram damage to both hulls |
+| laser ↔ asteroid | `laser.getPendingHits()` (accumulated over the pulse) | asteroid destroyed, score |
+| laser ↔ ship | `findLaserShipHits` (beam capsule vs hull sphere) | once per pulse per hull: player damage or pirate −1 HP |
+| asteroid ↔ power-up | `findAsteroidPowerupIndex` (hash) | pickup pushed out + velocity kick (decays at `POWERUP_PUSH_DRAG`) |
+| ship ↔ power-up | power-up system pickup check | buff applied |
+
+Not modelled on purpose: bullet ↔ bullet, bullet ↔ power-up, beam ↔ power-up.
+
+#### Broad-phase fix (important)
+
+`createSpatialHash().insert()` used to accept only `entity.position`. Asteroid entities expose `getPosition()` (the position lives on the mesh), so the asteroid hash indexed **nothing** and every hash-backed query returned an empty candidate set. `insert()` now accepts both shapes. Consequence measured in DEMO: 0 → 28 AI kills in 18 s.
+
+#### Constants (`src/systems/collision.js`)
+
+| constant | value | meaning |
+|---|---|---|
+| `SHIP_RADIUS` | 3.0 | hull collision sphere |
+| `BULLET_RADIUS` | 0.15 | bullet collision sphere |
+| `SHIP_SHIP_RESTITUTION` | 0.6 | bounciness of a ship ↔ ship hit |
+| `SHIP_ASTEROID_RESTITUTION` | 0.35 | bounciness of a ship ↔ rock hit |
+| `IMPACT_DAMAGE_PER_SPEED` | 0.55 | damage per u/s of closing speed |
+| `IMPACT_DAMAGE_MIN` / `IMPACT_DAMAGE_MAX` | 8 / 60 | damage clamp (a graze cannot kill, a full ram cannot overkill) |
+| `RAM_DAMAGE_MIN_SPEED` | 25 u/s | slower rams bounce but do not damage |
+| `SHIP_IMPACT_COOLDOWN_S` (`src/main.js`) | 0.35 s | per-hull contact-damage throttle (push runs every frame) |
+
+#### Behaviour changes
+
+- Ships are solid: player ↔ pirate, pirate ↔ pirate and pirate ↔ rock all separate and exchange momentum. Pirate ↔ pirate is bump-only (no damage) so ramming is not a free kill; the demo NPC is bump-only (it has no HP model).
+- A survivable asteroid hit **no longer teleports the hull to the spawn**. The bounce separates it and the hit costs energy by impact speed. Only a lethal hit resets.
+- The laser cuts ships. One hit per `fire()` pulse per hull, firer excluded.
+- Damage from bullets, rams and beams goes through one `applyPlayerDamage()` in `src/main.js`, so the hull/shield multipliers and the GAME_OVER transition exist once.
 
 ---
 

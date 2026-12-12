@@ -126,9 +126,20 @@ export function createSpatialHash({ cellSize } = {}) {
       index = entity.index;
     }
     if (typeof index !== 'number') index = -1;
-    if (!entity || !entity.position || typeof entity.position !== 'object') return;
-    const x = entity.position.x;
-    const z = entity.position.z;
+    if (!entity) return;
+    // v0.80.0 — accept BOTH conventions. Ships expose `.position`, but
+    // asteroid entities expose `getPosition()` (their place lives on the
+    // mesh). The old `entity.position`-only check silently inserted
+    // NOTHING for asteroids, so every hash-backed query (bullet↔asteroid,
+    // asteroid↔asteroid, ship↔asteroid) returned an empty candidate set
+    // and the broad-phase was dead code in the game loop.
+    let pos = entity.position;
+    if ((!pos || typeof pos !== 'object') && typeof entity.getPosition === 'function') {
+      pos = entity.getPosition();
+    }
+    if (!pos || typeof pos !== 'object') return;
+    const x = pos.x;
+    const z = pos.z;
     if (typeof x !== 'number' || typeof z !== 'number' || !Number.isFinite(x) || !Number.isFinite(z)) {
       // Silently skip non-finite positions to keep a bug from
       // crashing the broad-phase. The narrow-phase will still test

@@ -213,6 +213,22 @@ export function createSsaoPostprocess({ renderer, scene, camera, buildComposer, 
     return on;
   }
 
+  /**
+   * Re-sync the composer to the renderer's current pixel ratio, then
+   * resize. v0.77.0 — the adaptive-resolution controller changes
+   * `renderer.setPixelRatio()` at runtime; without this the composer
+   * would keep rendering at the boot resolution while the main pass
+   * changed, so the SSAO chain and the scene would disagree.
+   */
+  function syncResolution() {
+    if (typeof composer.setPixelRatio === 'function') {
+      composer.setPixelRatio(renderer.getPixelRatio());
+    }
+    if (typeof window !== 'undefined') {
+      setSize(window.innerWidth, window.innerHeight);
+    }
+  }
+
   /** Resize the composer + half-res GTAO targets (call on window resize). */
   function setSize(w, h) {
     if (typeof composer.setSize === 'function') composer.setSize(w, h);
@@ -239,5 +255,5 @@ export function createSsaoPostprocess({ renderer, scene, camera, buildComposer, 
     window.addEventListener('resize', onResize);
   }
 
-  return { render, setEnabled, isEnabled, setSize, dispose };
+  return { render, setEnabled, isEnabled, setSize, syncResolution, dispose };
 }

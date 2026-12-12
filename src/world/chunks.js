@@ -203,6 +203,44 @@ export function sizeRadius(size) {
 }
 
 /**
+ * v0.81.0 — Per-asteroid size spread inside one tier.
+ *
+ * The four size tiers are fixed radii (2 / 4 / 8 / 30u), so before this
+ * every asteroid of a tier was EXACTLY the same size and the field read
+ * as a handful of clones. Real fields are a continuum: a 200 m rock next
+ * to a 900 m one.
+ *
+ * `radiusJitter(seed, size)` returns a deterministic multiplier for one
+ * asteroid. It is derived from the asteroid's own `seed`, NOT from the
+ * chunk rng, so the rng stream (and therefore every existing
+ * determinism invariant) is untouched.
+ *
+ * Band: 0.55× .. 1.6× for normal tiers (a MEDIUM 4u body spans
+ * 2.2 .. 6.4u), 0.75× .. 1.25× for HUGE (a 30u body spans 22 .. 37u,
+ * so the landmark tier keeps its meaning).
+ */
+export const ASTEROID_RADIUS_JITTER = Object.freeze({
+  MIN: 0.55,
+  MAX: 1.6,
+  HUGE_MIN: 0.75,
+  HUGE_MAX: 1.25,
+});
+
+/**
+ * Deterministic radius multiplier for one asteroid.
+ *
+ * @param {number} seed  AsteroidSpec.seed
+ * @param {0|1|2|3} size AsteroidSize tier
+ * @returns {number} multiplier in [MIN, MAX] (HUGE uses its own band)
+ */
+export function radiusJitter(seed, size) {
+  const u = mulberry32(((seed | 0) ^ 0x9e3779b1) >>> 0)();
+  const min = size === 3 ? ASTEROID_RADIUS_JITTER.HUGE_MIN : ASTEROID_RADIUS_JITTER.MIN;
+  const max = size === 3 ? ASTEROID_RADIUS_JITTER.HUGE_MAX : ASTEROID_RADIUS_JITTER.MAX;
+  return min + (max - min) * u;
+}
+
+/**
  * v0.71.0 — Cumulative-distribution sampler over `ASTEROID_SIZE_WEIGHTS`.
  * Pure function of `rng()`. Returns one of the 4 AsteroidSize
  * integer values (0..3), preserving the chunk's deterministic
@@ -318,7 +356,10 @@ export function generateChunk(id) {
       id: `${id.cx}-${id.cz}-${i}`,
       shape,
       position: { x: px, y: PLAY_PLANE_Y, z: pz },
-      radius: sizeRadius(size),
+      // v0.81.0 — radius = tier base × deterministic per-asteroid jitter,
+      // so one tier spans a realistic size continuum instead of a fixed
+      // value. Same radius drives rendering and collision.
+      radius: sizeRadius(size) * radiusJitter(seed, size),
       size,
       axis,
       spin,

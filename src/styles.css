@@ -2307,6 +2307,123 @@ canvas {
 }
 
 /* ============================================================================
+   Block: shading-panel (v0.73.5 — object-view shading tuner)
+   ----------------------------------------------------------------------------
+   Lives INSIDE the right-side ai-tuners column, below the AI Live
+   Tuners. main.js swaps visibility while the object viewer is active
+   (shading panel visible, AI tuners hidden) so the panel occupies the
+   exact spot the user asked for. The internal rows reuse the
+   `.ai-tuner__*` classes (label/slider/value/btn/status/group) so the
+   slider visual language is shared; only the wrapper, color rows,
+   checkbox row, info line, spacer and extract box get new classes.
+   `pointer-events: none` on the wrapper + `auto` on interactive bits
+   mirrors .ai-tuners so the panel never intercepts canvas clicks.
+   ============================================================================ */
+
+.shading-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-bg-debug);
+  border: var(--border-width) solid var(--color-primary-soft);
+  border-radius: var(--radius-md);
+  color: var(--color-fg);
+  font-family: var(--font-family);
+  font-size: var(--font-size-sm);
+  pointer-events: none;
+  min-width: 0;
+}
+
+.shading-panel__info {
+  font-size: var(--font-size-xs);
+  color: var(--color-fg);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+  padding: var(--space-half) 0;
+  border-bottom: var(--border-width) dashed var(--color-primary-soft);
+}
+
+.shading-panel__color-row,
+.shading-panel__check-row {
+  display: grid;
+  grid-template-columns: 110px 1fr 50px;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-tight);
+}
+
+.shading-panel__color {
+  width: 100%;
+  height: var(--space-3);
+  padding: 0;
+  border: 1px solid var(--color-primary-soft);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-debug);
+  cursor: pointer;
+  pointer-events: auto;
+}
+.shading-panel__color::-webkit-color-swatch-wrapper {
+  padding: 2px;
+}
+.shading-panel__color::-webkit-color-swatch {
+  border: none;
+  border-radius: var(--radius-sm);
+}
+.shading-panel__color::-moz-color-swatch {
+  border: none;
+  border-radius: var(--radius-sm);
+}
+
+.shading-panel__spacer {
+  /* 4th grid cell of the reused .ai-tuner__row (guide slot) — empty. */
+}
+
+.shading-panel__check {
+  width: var(--space-3);
+  height: var(--space-3);
+  accent-color: var(--color-primary);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.shading-panel__extract {
+  border: var(--border-width) dashed var(--color-primary-soft);
+  border-radius: var(--radius-md);
+  padding: var(--space-1) var(--space-2);
+  margin-top: var(--space-1);
+  pointer-events: auto;
+}
+
+.shading-panel__extract-summary {
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: var(--letter-spacing-wide);
+  text-transform: uppercase;
+  color: var(--color-primary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.shading-panel__extract-text {
+  width: 100%;
+  min-height: 120px;
+  margin-top: var(--space-1);
+  background: var(--color-bg-debug);
+  border: var(--border-width) solid var(--color-primary-soft);
+  border-radius: var(--radius-sm);
+  color: var(--color-fg);
+  font-family: var(--font-family);
+  font-size: var(--font-size-xs);
+  padding: var(--space-1);
+  resize: vertical;
+}
+
+/* ============================================================================
    Block: game-version (bottom-right HUD)
    ----------------------------------------------------------------------------
    Display-only chip that always shows the live build version + branch

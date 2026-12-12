@@ -224,6 +224,33 @@ export function createSpaceLighting() {
     directionalLight.target = directionalTarget;
   }
 
+  /**
+   * v0.77.0 — change the shadow camera's world-space coverage at runtime.
+   *
+   * The orthographic shadow camera decides which casters reach the shadow
+   * map. Shrinking it from the old 600u box to 180u means the shadow pass
+   * draws only nearby geometry (and the same 2048² map now covers a much
+   * smaller area, so the shadows are sharper). The A/B measurement path
+   * uses this to restore the old coverage.
+   *
+   * @param {number} halfSize world units, half of the box side
+   */
+  function setShadowRange(halfSize) {
+    if (!Number.isFinite(halfSize) || halfSize <= 0) return;
+    const cam = directionalLight.shadow.camera;
+    cam.left = -halfSize;
+    cam.right = halfSize;
+    cam.top = halfSize;
+    cam.bottom = -halfSize;
+    cam.updateProjectionMatrix();
+    // three.js reuses the existing shadow map until it is disposed; a
+    // resized frustum must start from a fresh, fully re-rendered map.
+    if (directionalLight.shadow.map) {
+      directionalLight.shadow.map.dispose();
+      directionalLight.shadow.map = null;
+    }
+  }
+
   // ---- Dispose ----------------------------------------------------------
   // Release geometries + materials. Lights themselves are cheap (no
   // GPU resources beyond the shadow map, which GC handles).
@@ -243,6 +270,7 @@ export function createSpaceLighting() {
     hemisphereLight,
     ambientLight,
     update,
+    setShadowRange,
     dispose,
   };
 }
