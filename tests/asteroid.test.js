@@ -325,24 +325,63 @@ test('craterContribution: symmetric around the crater axis', () => {
   assert.ok(Math.abs(a - b) < 1e-12, 'contribution should be symmetric about the crater axis');
 });
 
-test('Asteroid: split() behavior', () => {
+test('Asteroid: split() halves the body (v0.84.0)', () => {
   const scene = new THREE.Scene();
 
-  // Size 0 should split into 2 children
-  const asteroid0 = createAsteroidFromSpec({ spec: createMockSpec(0, 0), scene });
+  // A 20u body breaks into two 10u halves; the halves are real asteroids
+  // of their own size tier, not a fixed "next" tier.
+  const parent = createMockSpec(0, 0, 20);
+  parent.shape = 'spinning_top';
+  const asteroid0 = createAsteroidFromSpec({ spec: parent, scene });
   const children0 = asteroid0.split();
   assert.equal(children0.length, 2);
-  assert.equal(children0[0].size, 1);
-  assert.ok(children0[0].radius < 10);
-  assert.ok(children0[0].id.endsWith('-r0') || children0[0].id.endsWith('-r1'));
+  for (const child of children0) {
+    assert.equal(child.radius, 10, 'a half is exactly half the radius');
+    assert.equal(child.size, 1, 'a 10u half is a MEDIUM body');
+    assert.equal(child.shape, 'spinning_top', 'halves keep the parent archetype');
+    assert.ok(child.id.startsWith(`${parent.id}-r`));
+  }
+  assert.notEqual(children0[0].id, children0[1].id);
   asteroid0.dispose();
 
-  // Size 2 should not split (returns [])
-  const asteroid2 = createAsteroidFromSpec({ spec: createMockSpec(0, 2), scene });
-  const children2 = asteroid2.split();
-  assert.equal(children2.length, 0);
-  asteroid2.dispose();
+  // Below the 2×-ship floor there is nothing to halve: the hit destroys it.
+  for (const radius of [6, 9, 11.9]) {
+    const a = createAsteroidFromSpec({ spec: createMockSpec(1, 2, radius), scene });
+    assert.deepEqual(a.split(), [], `a ${radius}u body must not split`);
+    a.dispose();
+  }
+  asteroid2Check(scene);
 });
+
+/**
+ * Full chain: every hit halves, the chain stops at MIN_ASTEROID_RADIUS, and
+ * no stage ever produces a child below the floor.
+ */
+function asteroid2Check(scene) {
+  const chains = {
+    30: [15, 7.5],
+    18: [9],
+    12: [6],
+  };
+  for (const [start, expected] of Object.entries(chains)) {
+    let spec = createMockSpec(7, 0, Number(start));
+    let radius = Number(start);
+    const seen = [];
+    for (;;) {
+      const a = createAsteroidFromSpec({ spec, scene });
+      const kids = a.split();
+      a.dispose();
+      if (kids.length === 0) break;
+      assert.equal(kids.length, 2);
+      radius /= 2;
+      assert.ok(radius >= 6, `child radius ${radius} is below the 2x-ship floor`);
+      assert.ok(Math.abs(kids[0].radius - radius) < 1e-9);
+      seen.push(radius);
+      spec = kids[0];
+    }
+    assert.deepEqual(seen, expected, `chain from ${start}u ends wrong`);
+  }
+}
 
 // v0.68.0 -- the v0.67.x "split() children carry type='realistic'" test
 // was removed: there is no `type` discriminator anymore. The pure

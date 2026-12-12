@@ -48,6 +48,10 @@ export {
   ASTEROID_RADIUS_BY_SIZE,
   ASTEROID_SIZE_WEIGHTS,
   validateSizeWeights,
+  // v0.84.0 — split ladder (one hit halves the body down to 2× ship size).
+  MIN_ASTEROID_RADIUS,
+  SPLIT_CHILD_RADIUS_RATIO,
+  SPLIT_MIN_PARENT_RADIUS,
 } from './chunk-constants.js';
 
 export {

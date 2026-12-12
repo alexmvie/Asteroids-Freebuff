@@ -164,16 +164,17 @@ export function validateShapeWeights(w = SHAPE_WEIGHTS) {
  * radius and into `ASTEROID_SIZE_WEIGHTS` for the per-tier distribution
  * weight in chunk generation.
  *
- *   - 0 = LARGE   (radius 8)  — the v0.69.x "big" tier
- *   - 1 = MEDIUM  (radius 4)  — average asteroid
- *   - 2 = SMALL   (radius 2)  — fragment splinters
- *   - 3 = HUGE    (radius 30) — NEW v0.71.0: 10× SHIP_RADIUS, the
- *                                "really huge" tier the user asked
- *                                for. Apex tier: doesn't split on
- *                                destruction (asteroid.js's split()
- *                                guard `if (spec.size >= 2) return [];`
- *                                already covers this — size 3 is
- *                                >= 2 so it never produces children).
+ *   - 0 = LARGE   (radius 18) — 6× SHIP_RADIUS
+ *   - 1 = MEDIUM  (radius 12) — 4× SHIP_RADIUS
+ *   - 2 = SMALL   (radius 6)  — 2× SHIP_RADIUS, the smallest rock
+ *   - 3 = HUGE    (radius 30) — 10× SHIP_RADIUS, the apex tier
+ *
+ * v0.84.0 — the ladder is 6 / 12 / 18 / 30 so a hit can HALVE the body
+ * (see SPLIT_CHILD_RADIUS_RATIO) and still land on a tier that exists:
+ * 30 → 15 → 7.5 (then dust), 18 → 9 (then dust), 12 → 6 (then dust),
+ * 6 → dust. Before this the tiers were 2 / 4 / 8 / 30 and every tier but
+ * HUGE fell below the 2×-ship floor on the first hit, so nothing but a
+ * huge rock ever broke apart.
  */
 export const ASTEROID_SIZE = Object.freeze({
   LARGE: 0,
@@ -199,11 +200,33 @@ export const ASTEROID_SIZE = Object.freeze({
  * diameter) huge asteroid is <10% of the bubble radius.
  */
 export const ASTEROID_RADIUS_BY_SIZE = Object.freeze({
-  0: 8,   // LARGE
-  1: 4,   // MEDIUM
-  2: 2,   // SMALL
-  3: 30,  // HUGE
+  0: 18,  // LARGE  (6× ship)
+  1: 12,  // MEDIUM (4× ship)
+  2: 6,   // SMALL  (2× ship — the floor)
+  3: 30,  // HUGE   (10× ship)
 });
+
+/**
+ * v0.84.0 — Smallest radius an asteroid can have (2× SHIP_RADIUS = 6u).
+ *
+ * The user's rule: fragments stop halving at about twice the player ship
+ * and are destroyed for good on the next hit. Nothing in the game — not
+ * the generator, not a split — may create a body below this radius; the
+ * collision and render layers read the same number.
+ */
+export const MIN_ASTEROID_RADIUS = 6;
+
+/**
+ * v0.84.0 — One hit halves the radius (classic Asteroids), it does not
+ * shrink it by a ratio tuned for looks.
+ */
+export const SPLIT_CHILD_RADIUS_RATIO = 0.5;
+
+/**
+ * v0.84.0 — A body only splits while its halves would still be at least
+ * MIN_ASTEROID_RADIUS. Below this radius the hit destroys it instead.
+ */
+export const SPLIT_MIN_PARENT_RADIUS = MIN_ASTEROID_RADIUS / SPLIT_CHILD_RADIUS_RATIO;
 
 /**
  * v0.71.0 — Per-tier distribution weights (percentages, must sum to 100).
@@ -225,10 +248,10 @@ export const ASTEROID_RADIUS_BY_SIZE = Object.freeze({
  * (see `pickSize`).
  */
 export const ASTEROID_SIZE_WEIGHTS = Object.freeze({
-  0: 25,  // LARGE
-  1: 35,  // MEDIUM
-  2: 35,  // SMALL
-  3: 5,   // HUGE
+  0: 25,  // LARGE  (18u)
+  1: 35,  // MEDIUM (12u)
+  2: 35,  // SMALL  (6u)
+  3: 5,   // HUGE   (30u)
 });
 
 /**

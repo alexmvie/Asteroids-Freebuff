@@ -4,7 +4,13 @@ import { mulberry32 } from '../world/rng.js';
 // v0.69.6 — shapeToIndex is the inverse of SHAPE_TYPES; the data-
 // model layer owns the shape taxonomy so the entity factory stays
 // decoupled from the named-string IDs.
-import { shapeToIndex } from '../world/chunks.js';
+import { shapeToIndex, sizeForRadius } from '../world/chunks.js';
+// v0.84.0 — split ladder SSOT: one hit halves the body, fragments stop at
+// 2× ship size and the next hit destroys them for good.
+import {
+  MIN_ASTEROID_RADIUS,
+  SPLIT_CHILD_RADIUS_RATIO,
+} from '../world/chunk-constants.js';
 // v0.77.0 — shadow-caster distance (single source of truth lives with the
 // rest of the shadow tunables in the scene layer).
 import { SHADOW_CAST_DISTANCE } from '../scene/lighting-constants.js';
@@ -736,7 +742,9 @@ function createAsteroidMaterial(idx) {
 // Main factory. Constants: split-radius, ambient-drift cap from the
 // SSOT in src/world/chunk-constants.js (PLAY_PLANE_Y).
 // ---------------------------------------------------------------------------
-const SPLIT_RADIUS_RATIO = 0.6;
+// v0.84.0 — the halves sit one child radius apart on the split axis, so
+// they touch instead of spawning on top of each other.
+const SPLIT_OFFSET_RATIO = 0.6;
 const SPLIT_KICK = 8;
 const PLAY_PLANE_Y = 0;
 const LOD_CLOSE_DIST = 0;
@@ -1074,18 +1082,31 @@ export function createAsteroidFromSpec({ spec, scene } = {}) {
     }
   }
 
+  /**
+   * Split into two halves, or nothing when the body is already at the
+   * floor.
+   *
+   * v0.84.0 — classic Asteroids: every hit halves the radius
+   * (SPLIT_CHILD_RADIUS_RATIO = 0.5) and the halves are real asteroids of
+   * their own size tier. Below MIN_ASTEROID_RADIUS (2× ship) there is
+   * nothing left to halve, so `split()` returns [] and the caller removes
+   * the body for good. The radius is the only input — `spec.size` is
+   * recomputed for the children, so a stale or hand-made spec cannot put
+   * the chain into a state with negative or sub-floor radii.
+   *
+   * @returns {object[]} 0 or 2 child specs.
+   */
   function split() {
-    if (spec.size >= 2) return [];
-    const nextSize = spec.size + 1;
-    const childRadius = spec.radius * SPLIT_RADIUS_RATIO;
-    // Per-child seed derived from the parent — children are fully
-    // deterministic so re-streaming reproduces the same split graph.
-    const rng = mulberry32((spec.seed ^ (nextSize * 0x8a3779b1)) >>> 0);
+    const childRadius = spec.radius * SPLIT_CHILD_RADIUS_RATIO;
+    if (!(childRadius >= MIN_ASTEROID_RADIUS)) return [];
+    // Per-child seed derived from the parent radius — children are fully
+    // deterministic, so the same rock always breaks into the same pair.
+    const rng = mulberry32((spec.seed ^ Math.round(childRadius * 1000) * 0x8a3779b1) >>> 0);
 
     const children = [];
     for (let i = 0; i < 2; i++) {
       const angle = (i / 2) * Math.PI * 2 + rng() * 0.5;
-      const offset = spec.radius * 0.4;
+      const offset = spec.radius * SPLIT_OFFSET_RATIO;
       const px = mesh.position.x + Math.cos(angle) * offset;
       const pz = mesh.position.z + Math.sin(angle) * offset;
 
@@ -1101,9 +1122,12 @@ export function createAsteroidFromSpec({ spec, scene } = {}) {
 
       children.push({
         id: `${spec.id}-r${i}`,
+        // The halves keep the parent's archetype, otherwise a Bennu rock
+        // would turn into a random body after the first hit.
+        shape: spec.shape,
         position: { x: px, y: PLAY_PLANE_Y, z: pz },
         radius: childRadius,
-        size: nextSize,
+        size: sizeForRadius(childRadius),
         axis: { x: ax, y: ay, z: az },
         spin: 0.5 + rng() * 1.5,
         velocity: { x: vx, y: 0, z: vz },

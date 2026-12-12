@@ -59,6 +59,14 @@ type AsteroidSpec = {
 // material are shared per (archetype, variant, LOD); only the transform
 // (radius, stretch, tilt) is per asteroid, so `seed` stays the only source
 // of per-asteroid variation.
+// v0.84.0 — destruction ladder (src/world/chunk-constants.js):
+//   MIN_ASTEROID_RADIUS      = 6   (2 × SHIP_RADIUS — nothing is smaller)
+//   SPLIT_CHILD_RADIUS_RATIO = 0.5 (one hit halves the radius)
+//   SPLIT_MIN_PARENT_RADIUS  = 12  (only bodies >= 12u can halve)
+//   sizeForRadius(r)               (a half takes the tier of its radius)
+// Chains: 30 → 15 → 7.5 → dust · 18 → 9 → dust · 12 → 6 → dust · 6 → dust.
+// `split()` returns [] below the floor, and the caller removes the body.
+//
 // v0.83.0 — the GLBs are WebP-textured and carry KHR_mesh_quantization
 // (POSITION int16, NORMAL int8, TEXCOORD_0 uint16, all `normalized`), so the
 // whole library is 4.8 MB instead of 17.6 MB. three r160 decodes that
@@ -136,10 +144,11 @@ function generateChunk(id) {
     asteroids.push({
       id: `${id.cx}-${id.cz}-${i}`,
       position: { x: (id.cx + rng()) * CHUNK_SIZE, y: 0, z: (id.cz + rng()) * CHUNK_SIZE },
-      // v0.81.0 — tier base x deterministic per-asteroid jitter
-      // (0.55..1.6 normal tiers, 0.75..1.25 HUGE), so one tier spans a
-      // size continuum instead of one fixed radius.
-      radius: sizeRadius(size) * radiusJitter(seed, size),
+      // v0.84.0 — tier base x deterministic jitter (1.0..1.25), clamped to
+      // MIN_ASTEROID_RADIUS. Tier radii are 18 / 12 / 6 / 30 (6× / 4× / 2× /
+      // 10× SHIP_RADIUS), so a hit can halve a body and still land on a tier
+      // that exists; below 6u a hit destroys it instead of splitting.
+      radius: Math.max(MIN_ASTEROID_RADIUS, sizeRadius(size) * radiusJitter(seed, size)),
       size, axis: randomUnitVec3(rng), spin: lerp(0.1, 0.8, rng()),
       velocity: randomDriftVec3(rng, MAX_ASTEROID_DRIFT),
       seed: (rng() * 1e9) | 0,

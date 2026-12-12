@@ -23,6 +23,8 @@ import {
   ASTEROID_RADIUS_BY_SIZE,
   ASTEROID_SIZE_WEIGHTS,
   validateSizeWeights,
+  // v0.84.0 — absolute size floor (2× ship radius).
+  MIN_ASTEROID_RADIUS,
 } from './constants.js';
 
 // v0.69.6 — fail fast if SHAPE_WEIGHTS is malformed (sum != 100).
@@ -220,15 +222,15 @@ export function sizeRadius(size) {
  * chunk rng, so the rng stream (and therefore every existing
  * determinism invariant) is untouched.
  *
- * Band: 0.55× .. 1.6× for normal tiers (a MEDIUM 4u body spans
- * 2.2 .. 6.4u), 0.75× .. 1.25× for HUGE (a 30u body spans 22 .. 37u,
- * so the landmark tier keeps its meaning).
+ * Band v0.84.0: 1.0× .. 1.25× for every tier. The lower bound is 1.0 on
+ * purpose — a jitter that shrinks a 12u body to 10u would push it under
+ * SPLIT_MIN_PARENT_RADIUS and the rock would stop halving although the
+ * generator still calls it MEDIUM. So a tier radius is its minimum and
+ * the jitter only ever adds (±25 %).
  */
 export const ASTEROID_RADIUS_JITTER = Object.freeze({
-  MIN: 0.55,
-  MAX: 1.6,
-  HUGE_MIN: 0.75,
-  HUGE_MAX: 1.25,
+  MIN: 1.0,
+  MAX: 1.25,
 });
 
 /**
@@ -240,9 +242,25 @@ export const ASTEROID_RADIUS_JITTER = Object.freeze({
  */
 export function radiusJitter(seed, size) {
   const u = mulberry32(((seed | 0) ^ 0x9e3779b1) >>> 0)();
-  const min = size === 3 ? ASTEROID_RADIUS_JITTER.HUGE_MIN : ASTEROID_RADIUS_JITTER.MIN;
-  const max = size === 3 ? ASTEROID_RADIUS_JITTER.HUGE_MAX : ASTEROID_RADIUS_JITTER.MAX;
-  return min + (max - min) * u;
+  const { MIN, MAX } = ASTEROID_RADIUS_JITTER;
+  return MIN + (MAX - MIN) * u;
+}
+
+/**
+ * v0.84.0 — Size tier for an arbitrary radius (halves need one).
+ *
+ * A split child no longer steps to `size + 1`; it takes the tier its real
+ * radius belongs to, so the score table and the size field stay honest at
+ * every generation of the split chain.
+ *
+ * @param {number} radius World-space radius.
+ * @returns {0|1|2|3} AsteroidSize tier.
+ */
+export function sizeForRadius(radius) {
+  if (radius >= 24) return 3; // HUGE
+  if (radius >= 16) return 0; // LARGE
+  if (radius >= 9) return 1;  // MEDIUM
+  return 2;                   // SMALL (the 6u floor)
 }
 
 /**
@@ -364,7 +382,10 @@ export function generateChunk(id) {
       // v0.81.0 — radius = tier base × deterministic per-asteroid jitter,
       // so one tier spans a realistic size continuum instead of a fixed
       // value. Same radius drives rendering and collision.
-      radius: sizeRadius(size) * radiusJitter(seed, size),
+      // v0.84.0 — the floor is absolute: a tier radius plus jitter can
+      // never put a body under 2× ship size (the jitter band starts at 1.0,
+      // this clamp is the tripwire if someone retunes the table).
+      radius: Math.max(MIN_ASTEROID_RADIUS, sizeRadius(size) * radiusJitter(seed, size)),
       size,
       axis,
       spin,

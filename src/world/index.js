@@ -25,6 +25,10 @@ export {
   SHAPE_TYPES,
   SHAPE_WEIGHTS,
   validateShapeWeights,
+  // v0.84.0 — split ladder: one hit halves the body down to 2× ship size.
+  MIN_ASTEROID_RADIUS,
+  SPLIT_CHILD_RADIUS_RATIO,
+  SPLIT_MIN_PARENT_RADIUS,
   // Starfield (visual)
   STARFIELD_COUNT,
   STARFIELD_RADIUS,
@@ -43,6 +47,9 @@ export {
   densityAt,
   chunkHasNebula,
   sizeRadius,
+  // v0.84.0 — radius → size tier (split halves take the tier of their
+  // real radius instead of stepping size + 1).
+  sizeForRadius,
   // v0.81.0 — per-asteroid radius jitter (real size spread inside a tier).
   radiusJitter,
   generateChunk,

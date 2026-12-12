@@ -23,6 +23,10 @@ import {
   generateChunk,
   sizeRadius,
   radiusJitter,
+  sizeForRadius,
+  MIN_ASTEROID_RADIUS,
+  SPLIT_MIN_PARENT_RADIUS,
+  SPLIT_CHILD_RADIUS_RATIO,
 } from '../src/world/index.js';
 
 // ---------------------------------------------------------------------------
@@ -232,16 +236,17 @@ test('radiusJitter: deterministic, inside band, and spread across the field', ()
   for (let seed = 0; seed < 200; seed++) {
     const m = radiusJitter(seed, 1);
     assert.equal(m, radiusJitter(seed, 1));
-    assert.ok(m >= 0.55 && m <= 1.6, `MEDIUM jitter ${m} out of band`);
-    seen.add(Math.round(m * 100));
+    // v0.84.0 — the band starts at 1.0: a tier radius is the MINIMUM size of
+    // its tier, so a shrunk body can never fall under the split floor.
+    assert.ok(m >= 1.0 && m <= 1.25, `MEDIUM jitter ${m} out of band`);
+    seen.add(Math.round(m * 1000));
   }
-  // 200 draws over a 105-value band: a healthy hash lands ~90 distinct
-  // values. Anything under 60 means the multiplier is quantised too coarsely.
-  assert.ok(seen.size > 60, `jitter too coarse: only ${seen.size} distinct values`);
-  // HUGE keeps a tighter band so the landmark tier stays a landmark.
+  // 200 draws over a 250-value band: a healthy hash lands ~140 distinct
+  // values. Anything under 100 means the multiplier is quantised too coarsely.
+  assert.ok(seen.size > 100, `jitter too coarse: only ${seen.size} distinct values`);
   for (let seed = 0; seed < 50; seed++) {
     const m = radiusJitter(seed, 3);
-    assert.ok(m >= 0.75 && m <= 1.25, `HUGE jitter ${m} out of band`);
+    assert.ok(m >= 1.0 && m <= 1.25, `HUGE jitter ${m} out of band`);
   }
 });
 
@@ -259,6 +264,31 @@ test('radiusJitter: creates real size variety inside one chunk', () => {
   }
 });
 
+test('v0.84.0 — split ladder: halves stay >= 2x ship size, size tier follows the radius', () => {
+  assert.equal(MIN_ASTEROID_RADIUS, 6, 'the floor is 2 x SHIP_RADIUS (3.0)');
+  assert.equal(SPLIT_CHILD_RADIUS_RATIO, 0.5, 'a hit halves the radius');
+  assert.equal(SPLIT_MIN_PARENT_RADIUS, 12, 'only bodies >= 12u can halve');
+  // Every body the generator can produce is >= the floor, and every body
+  // that is allowed to split produces halves that are still >= the floor.
+  for (let i = 0; i < 8; i++) {
+    const chunk = generateChunk({ cx: i, cz: -i, systemSeed: INITIAL_SYSTEM_SEED });
+    for (const a of chunk.asteroids) {
+      assert.ok(a.radius >= MIN_ASTEROID_RADIUS, `generated ${a.radius}u below the floor`);
+      assert.equal(a.size, sizeForRadius(a.radius),
+        `size ${a.size} does not match radius ${a.radius}`);
+      if (a.radius >= SPLIT_MIN_PARENT_RADIUS) {
+        assert.ok(a.radius * SPLIT_CHILD_RADIUS_RATIO >= MIN_ASTEROID_RADIUS);
+      }
+    }
+  }
+  // Tier lookup is monotonic from BIG to SMALL.
+  assert.equal(sizeForRadius(30), 3);
+  assert.equal(sizeForRadius(18), 0);
+  assert.equal(sizeForRadius(12), 1);
+  assert.equal(sizeForRadius(6), 2);
+  assert.equal(sizeForRadius(4.5), 2, 'below the floor still maps to SMALL, never undefined');
+});
+
 test('generateChunk: asteroid sizes are valid tiers (v0.71.0 — added HUGE tier 3)', () => {
   for (let i = 0; i < 5; i++) {
     const chunk = generateChunk({ cx: i, cz: i, systemSeed: INITIAL_SYSTEM_SEED });
@@ -267,17 +297,18 @@ test('generateChunk: asteroid sizes are valid tiers (v0.71.0 — added HUGE tier
       // to add the HUGE tier (radius 30, 10× SHIP_RADIUS).
       assert.ok(a.size >= 0 && a.size <= 3, `bad size: ${a.size}`);
       const r = a.radius;
-      // v0.81.0 — radius = tier base x deterministic per-asteroid jitter
-      // (0.55..1.6 for the normal tiers, 0.75..1.25 for HUGE), so one
-      // tier spans a size continuum instead of one fixed value.
-      const base = { 0: 8, 1: 4, 2: 2, 3: 30 }[a.size];
-      const min = base * (a.size === 3 ? 0.75 : 0.55);
-      const max = base * (a.size === 3 ? 1.25 : 1.6);
+      // v0.84.0 — radius = tier base x jitter (1.0..1.25), so the tier
+      // radius is the floor and no body is smaller than 2x ship size.
+      const base = { 0: 18, 1: 12, 2: 6, 3: 30 }[a.size];
+      const min = base;
+      const max = base * 1.25;
       assert.ok(r >= min && r <= max,
         `radius ${r} outside tier ${a.size} band [${min}, ${max}]`);
       assert.equal(r, sizeRadius(a.size) * radiusJitter(a.seed, a.size),
         `radius not reproducible from sizeRadius x radiusJitter for size ${a.size}`);
-      assert.ok(radiusJitter(a.seed, a.size) >= 0.5 && radiusJitter(a.seed, a.size) <= 1.6);
+      assert.ok(radiusJitter(a.seed, a.size) >= 1.0 && radiusJitter(a.seed, a.size) <= 1.25);
+      assert.ok(r >= MIN_ASTEROID_RADIUS,
+        `generated radius ${r} is below the 2x-ship floor`);
     }
   }
 });
