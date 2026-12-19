@@ -109,7 +109,7 @@ function killPirate(ai) {
   // asteroid destruction (consistent particle effect for any
   // entity kill in the game). SHIP_RADIUS scales the puff size.
   const pos = s.position;
-  particles.emitExplosion({ x: pos.x, y: pos.y, z: pos.z }, SHIP_RADIUS);
+  particles.emitExplosion({ x: pos.x, y: pos.y, z: pos.z }, SHIP_RADIUS, { velocity: s.velocity });
   // Hide the engine glow BEFORE dispose — ship.dispose() preserves
   // glows (so GLB-swapped ships keep their thrust glow), but a
   // destroyed pirate would otherwise leave a small floating glow.
@@ -439,7 +439,7 @@ const field = createAsteroidField({ scene });
 // Smoke puffs + stone debris on asteroid destruction. Updated every
 // frame in the render loop; emits on each asteroid kill in
 // processCollisions. See src/systems/particles.js.
-const particles = createParticleSystem({ scene });
+const particles = createParticleSystem({ scene, renderer });
 
 // ---- Collision cage debugger -------------------------------------------
 // Wireframe spheres around every collision hull (ship, asteroids,
@@ -696,6 +696,9 @@ if (typeof window !== 'undefined' && window.__app) {
     // to full HP between impact tests.
     pirateHps,
     pirateHp: (ai) => pirateHps.get(ai.getShip()) ?? 0,
+    // v0.91.0 — particle system handle so the headless VFX check can
+    // emit an explosion and read live sprite/spark counts.
+    particles,
   };
 }
 
@@ -1059,7 +1062,7 @@ function processCollisions(dt) {
       if (kind === 'player') {
         if (state !== State.PLAYING) continue;
         if (s.isShielded()) continue; // shield: bounce only, no damage
-        particles.emitExplosion(s.position, 2.4);
+        particles.emitExplosion(s.position, 2.4, { velocity: s.velocity });
         shipKinds.set(s, 'dead');
         destroyPlayerShip();
       } else if (kind === 'pirate') {
@@ -1094,7 +1097,7 @@ function processCollisions(dt) {
       const other = playerShip === a ? b : a;
       if (canTakeImpact(playerShip)) {
         startImpactCooldown(playerShip);
-        particles.emitExplosion(playerShip.position, 1.6);
+        particles.emitExplosion(playerShip.position, 1.6, { velocity: playerShip.velocity });
         if (!playerShip.isShielded()) applyPlayerDamage(impactDamage(contact.closingSpeed));
       }
       if (shipKinds.get(other) === 'pirate' && canTakeImpact(other)) {
@@ -1169,7 +1172,7 @@ function processCollisions(dt) {
         if (ship.isShielded()) {
           // Skip damage; bullet already despawned above.
         } else {
-          particles.emitExplosion(ship.position, 1.4);
+          particles.emitExplosion(ship.position, 1.4, { velocity: ship.velocity });
           applyPlayerDamage(BULLET_SHIP_DAMAGE);
         }
       } else if (pirateHps.has(target)) {
@@ -1234,7 +1237,7 @@ function processCollisions(dt) {
         const kind = shipKinds.get(s);
         if (kind === 'player') {
           if (state !== State.PLAYING || s.isShielded()) continue;
-          particles.emitExplosion(s.position, 1.4);
+          particles.emitExplosion(s.position, 1.4, { velocity: s.velocity });
           applyPlayerDamage(LASER_SHIP_DAMAGE);
         } else if (kind === 'pirate') {
           const ai = shipPirateAi.get(s);
@@ -1253,12 +1256,13 @@ function processCollisions(dt) {
   for (const idx of indices) {
     const a = asteroids[idx];
     const destroyedPos = a.getPosition();
+    const destroyedVel = typeof a.getVelocity === 'function' ? a.getVelocity() : null;
     const asteroidRadius = a.spec ? a.spec.radius : 2;
     const childSpecs = a.split();
     a.dispose();
     asteroids.splice(idx, 1);
     // ---- Explosion particle effect ----------------------------
-    particles.emitExplosion(destroyedPos, asteroidRadius);
+    particles.emitExplosion(destroyedPos, asteroidRadius, { velocity: destroyedVel });
     for (const spec of childSpecs) {
       asteroids.push(createAsteroidFromSpec({ spec, scene }));
     }
