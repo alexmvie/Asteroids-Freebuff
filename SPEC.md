@@ -786,3 +786,42 @@ One keystroke (the `git commit`) touches the entire pipeline: local → origin �
 ### Tests
 - `tests/showcase.test.js` — 23-entry order, `getEntries()` categories, ship/pirate GLB magic + size guard, orbit/texture/material contracts.
 - `tests/menu-bar.test.js` — default-OFF debug overlay, toggle + body class + callback, asset-viewer label sync, Node-safe without DOM.
+
+## 20. Explosion VFX (v0.91.0)
+
+`src/systems/particles.js` owns every explosion. One blast is six layers
+plus a short light:
+
+| Layer | Object | Blend | Lifetime | Notes |
+|---|---|---|---|---|
+| Flash | Sprite (`glow` map) | Additive | 0.11–0.22 s | white-hot core, fastest growth |
+| Shockwave | 2 Sprites (`ring` map) | Additive | 0.36–0.81 s | primary warm, secondary cool + slower |
+| Fireball | 3–12 Sprites (`fire` map) | Additive | 0.32–0.67 s | white-yellow → orange → ember red |
+| Sparks | 1 `THREE.Points` (ShaderMaterial) | Additive | 0.5–1.4 s | one draw call, pool 3200, hot → red |
+| Smoke | 6–22 Sprites (`smoke` map) | Normal | 1.5–3.75 s | warm-lit → grey, fade-in + long fade |
+| Debris | 10–52 Sprites (4 shard maps) | Normal | 0.7–1.75 s | spherical 3D burst, no gravity, spin |
+| Flash light | 1 pooled `PointLight` | — | ~0.1 s | `exp(-11·dt)` decay, lights nearby bodies |
+
+### API
+- `createParticleSystem({ scene, renderer })` → `{ emitExplosion, update, clear, dispose, getStats }`.
+- `emitExplosion(pos, radius = 2, { velocity }?)` — `radius` is the destroyed
+  body's radius; `velocity` (optional `{x,y,z}`) is inherited by fire, smoke,
+  debris and sparks (weight 0.5–0.6) so the burst drifts with the parent.
+- `explosionProfile(radius)` (pure, exported) clamps to
+  `MIN_EXPLOSION_RADIUS = 1.2` .. `MAX_EXPLOSION_RADIUS = 300`; time scales
+  with `sqrt(radius / 6)`, counts are clamped, `sparkSpeed` ≤ 1500 u/s,
+  `debrisSpeed` ≤ 800 u/s, `flashIntensity` ≤ 1.5 M candela.
+- `getStats()` returns `{ sprites, sparks, flash }` for verification;
+  `window.__app.debug.particles` exposes the system to headless checks.
+
+### Pool budgets
+smoke 200 · debris 420 · fire 96 · ring 40 · flash 20 sprites (free-list
+acquire, active-list update) + 3200 spark points. Every sprite owns a cloned
+material (independent colour/opacity/rotation). Sprites are excluded from
+the GTAO GBuffer; the Points object carries `userData.ssaoExclude`.
+
+### Tests
+`tests/particles.test.js` pins the profile: radius clamp, layer lifetime
+order, monotonic 6 → 30 → 300 u growth, bounded integer counts, speed caps,
+no NaN. Live visual check: emit via `window.__app.debug.particles` in
+`?capture=1` and screenshot at fixed times.
