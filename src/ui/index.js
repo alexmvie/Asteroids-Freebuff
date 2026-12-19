@@ -12,3 +12,6 @@ export { createDebugHud } from './debug-hud.js';
 
 // Column toggle (shared by the debug column + the AI tuners column).
 export { createColumnToggle } from './column-toggle.js';
+
+// Top menu bar (v0.90.0 — debug overlay toggle + game/asset viewer switch).
+export { createMenuBar } from './menu-bar.js';

@@ -10,6 +10,9 @@ import { shapeToIndex, sizeForRadius } from '../world/chunks.js';
 import {
   MIN_ASTEROID_RADIUS,
   SPLIT_CHILD_RADIUS_RATIO,
+  // v0.87.0 — distance fade so the streaming bubble edge never pops.
+  ASTEROID_FADE_START_DISTANCE,
+  ASTEROID_FADE_END_DISTANCE,
 } from '../world/chunk-constants.js';
 // v0.77.0 — shadow-caster distance (single source of truth lives with the
 // rest of the shadow tunables in the scene layer).
@@ -1045,6 +1048,33 @@ export function createAsteroidFromSpec({ spec, scene } = {}) {
 
   let rotation = 0;
 
+  // v0.87.0 — the mesh root already carries the body's real size as a
+  // (possibly non-uniform) scale, so the fade multiplies into a copy of
+  // that base scale instead of overwriting it.
+  const baseScale = mesh.scale.clone();
+  let fadeScale = 1;
+
+  /**
+   * v0.87.0 — Scale factor for the body at a given camera distance.
+   *
+   * 1 = full size, 0 = gone. The body fades out over
+   * ASTEROID_FADE_START_DISTANCE .. ASTEROID_FADE_END_DISTANCE, which ends
+   * exactly at the nearest streaming-bubble edge. A body that is spawned
+   * or evicted at the bubble edge therefore appears/disappears at size 0
+   * and can never be seen to pop, however big it is.
+   *
+   * @param {number} dist Camera distance in world units.
+   * @returns {number} 0 .. 1
+   */
+  function fadeFactorForDistance(dist) {
+    const span = ASTEROID_FADE_END_DISTANCE - ASTEROID_FADE_START_DISTANCE;
+    if (!(span > 0) || dist <= ASTEROID_FADE_START_DISTANCE) return 1;
+    if (dist >= ASTEROID_FADE_END_DISTANCE) return 0;
+    const t = (dist - ASTEROID_FADE_START_DISTANCE) / span;
+    // smoothstep, reversed: 1 at the start of the band, 0 at the end.
+    return 1 - t * t * (3 - 2 * t);
+  }
+
   function update(dt, camera) {
     if (dt <= 0) return;
     rotation += spec.spin * dt;
@@ -1067,6 +1097,15 @@ export function createAsteroidFromSpec({ spec, scene } = {}) {
       // approaches (the far tier was built at spawn). Must run BEFORE
       // lod.update so the level is present when LOD picks it.
       const dist = camera.position.distanceTo(mesh.position);
+      // v0.87.0 — distance fade (see fadeFactorForDistance). Applied before
+      // the LOD pick so the body is already the right size when a level
+      // switches.
+      const wantFade = fadeFactorForDistance(dist);
+      if (wantFade !== fadeScale) {
+        fadeScale = wantFade;
+        if (wantFade === 1) mesh.scale.copy(baseScale);
+        else mesh.scale.copy(baseScale).multiplyScalar(wantFade);
+      }
       if (typeof mesh.userData.ensureLodForDistance === 'function') {
         mesh.userData.ensureLodForDistance(dist);
       }

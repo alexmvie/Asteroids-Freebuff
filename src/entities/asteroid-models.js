@@ -253,14 +253,30 @@ export function pickAsteroidVariant(lib, spec) {
   axis.normalize();
   const tilt = new THREE.Quaternion().setFromAxisAngle(axis, j1 * Math.PI * 2);
 
+  // v0.89.0 — normalise the stretch so the LONGEST axis is exactly 1.0.
+  // The collision sphere is `spec.radius`, and the unit geometry's farthest
+  // vertex sits at 1.0 (normalize_unit in the Blender bake), so any axis
+  // stretched past 1.0 shows a visible rim the hit test cannot reach — that
+  // was the "shot at the edge of an asteroid does not count" bug. With
+  // max(sx, sy, sz) == 1 every rendered vertex lies inside the hit sphere.
+  const stretch = {
+    sx: 1 + (j1 - 0.5) * SCALE_JITTER,
+    sy: 1 + (j2 - 0.5) * SCALE_JITTER,
+    sz: 1 + (j1 * 0.5 + j2 * 0.5 - 0.5) * SCALE_JITTER,
+  };
+  const maxAxis = Math.max(stretch.sx, stretch.sy, stretch.sz);
+  stretch.sx /= maxAxis;
+  stretch.sy /= maxAxis;
+  stretch.sz /= maxAxis;
+
   return {
     archetype,
     material,
     lods,
     jitter: {
-      sx: 1 + (j1 - 0.5) * SCALE_JITTER,
-      sy: 1 + (j2 - 0.5) * SCALE_JITTER,
-      sz: 1 + (j1 * 0.5 + j2 * 0.5 - 0.5) * SCALE_JITTER,
+      sx: stretch.sx,
+      sy: stretch.sy,
+      sz: stretch.sz,
       tilt,
     },
   };

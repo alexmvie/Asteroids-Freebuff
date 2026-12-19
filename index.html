@@ -7,6 +7,24 @@
     <title>Asteroids → Elite</title>
   </head>
   <body>
+    <!-- Boot splash: plain HTML+CSS so it paints before the JS bundle runs.
+         src/main.js removes it after the asteroid models are loaded and the
+         first frame has rendered. -->
+    <div id="loading-screen" class="loading-screen" role="status" aria-label="Loading">
+      <div class="loading-screen__title">ASTEROIDS → ELITE</div>
+      <div class="loading-screen__status">LOADING<span class="loading-screen__dots">…</span></div>
+    </div>
+    <!-- v0.90.0 — top menu bar. Two entries for now: toggle the developer
+         overlays (default OFF: the game boots clean) and switch between the
+         game and the asset viewer. Wired in src/main.js via
+         src/ui/menu-bar.js. -->
+    <nav id="menu-bar" class="menu-bar" aria-label="Main menu">
+      <span class="menu-bar__title">ASTEROIDS → ELITE</span>
+      <button id="menu-debug-toggle" class="menu-bar__button" type="button"
+              aria-pressed="false">DEBUG OVERLAY: OFF</button>
+      <button id="menu-asset-viewer" class="menu-bar__button" type="button"
+              aria-pressed="false">ASSET VIEWER</button>
+    </nav>
     <div id="hud" class="hud">
       <div class="hud__score" data-hud="score">000000</div>
       <div class="hud__powerup hud__powerup--inactive" data-hud="powerup">
@@ -147,15 +165,6 @@
     </div>
       </div><!-- /.debug-column__body -->
     </div><!-- /#debug-column -->
-    <!-- v0.72.3 — view toggle: switches between the game (demo/play)
-         and the object-viewer showcase. Same action as the F1 key.
-         Lives bottom-left (a corner no other overlay claims). The
-         label flips to "EXIT OBJECT VIEW" while the showcase is
-         active — src/main.js updates it on the showcase:active /
-         showcase:inactive events. -->
-    <button id="view-toggle" class="view-toggle" type="button"
-            title="Toggle game / object viewer (F1)"
-            aria-pressed="false" data-view-toggle>OBJECT VIEW</button>
     <!-- Bottom-right version chip. Populated by src/main.js so the
          version string lives in a single SSOT (GAME_VERSION constant).
          aria-hidden=true because it's decorative and not actionable. -->

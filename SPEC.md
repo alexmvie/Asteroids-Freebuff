@@ -11,10 +11,15 @@ A living design document for the chunked asteroid-field foundation. This is the 
 | Constant | Value | Notes |
 |---|---|---|
 | `CHUNK_SIZE` | `200` | World units per chunk side |
-| `BUBBLE_RADIUS_CHUNKS` | `3` | 7×7 = 49 active chunks around ship |
+| `BUBBLE_RADIUS_CHUNKS` | `4` | 9×9 = 81 active chunks around ship (v0.87.0, was 3) |
 | `STREAMING_MARGIN_CHUNKS` | `1` | Soft pre-load margin beyond the active bubble |
-| `MIN_ASTEROIDS_PER_CHUNK` | `1` | Lower bound when density > floor |
-| `MAX_ASTEROIDS_PER_CHUNK` | `12` | Upper bound in dense pockets |
+| `ASTEROID_SPAWN_TARGET_PER_CHUNK` | `5` | Bodies the spawner aims at per chunk (v0.86.0) |
+| `ASTEROID_GAP` | `6` | Minimum free space between two asteroid surfaces (v0.86.0) |
+| `SPAWN_CLEAR_RADIUS` | `80` | Hard floor: no rock surface closer than 80u to the origin |
+| `SPAWN_VOID_RADIUS` / `_FADE` | `400` / `300` | The player spawns inside an empty zone; density ramps back up over the fade (v0.87.0) |
+| `ASTEROID_FADE_START_DISTANCE` / `_END_DISTANCE` | `600` / `800` | A body shrinks to zero size between these camera distances, so the streaming edge cannot pop (v0.87.0) |
+| `MAX_ASTEROID_RADIUS` | `300` | Biggest rock = 100 x SHIP_RADIUS (v0.86.0) |
+| `ASTEROID_CLOUD_CUT` / `BUNCH_CUT` | `0.45` / `0.55` | Cluster / bunch thresholds of the spawn gate (v0.86.0) |
 | `DENSITY_FLOOR` | `0.1` | Below this, chunk spawns 0 asteroids (voids) |
 | `RECENTLY_EVICTED_TTL_S` | `10` | Soft cache TTL for fast re-entry |
 | `MAX_ASTEROID_DRIFT` | `0.5` | u/s, ambient drift cap |
@@ -31,7 +36,11 @@ Authoritative typedefs live in `src/world/types.js`. Quick reference:
 
 ```ts
 type Vec3 = { x: number, y: number, z: number };
-type AsteroidSize = 0 | 1 | 2;            // large, medium, small
+// v0.86.0 — the tiers only LABEL a radius (score table). The spawner works
+// with its own bands (ASTEROID_SPAWN_CLASSES), which chain 6u..300u:
+//   6..9 · 9..16 · 16..30 · 30..60 · 60..140 · 140..300   (50x span)
+// Tier bands: SMALL 6..9 · MEDIUM 9..20 · LARGE 20..36 · HUGE 36..300
+type AsteroidSize = 0 | 1 | 2 | 3;        // large, medium, small, huge
 
 type ChunkId = { cx: number, cz: number, systemSeed: number };
 
@@ -64,8 +73,11 @@ type AsteroidSpec = {
 //   SPLIT_CHILD_RADIUS_RATIO = 0.5 (one hit halves the radius)
 //   SPLIT_MIN_PARENT_RADIUS  = 12  (only bodies >= 12u can halve)
 //   sizeForRadius(r)               (a half takes the tier of its radius)
-// Chains: 30 → 15 → 7.5 → dust · 18 → 9 → dust · 12 → 6 → dust · 6 → dust.
+// Chains: 60 → 30 → 15 → 7.5 → dust · 36 → 18 → 9 → dust · 20 → 10 → dust.
 // `split()` returns [] below the floor, and the caller removes the body.
+// v0.85.0 — the radius bands (6..9 / 9..20 / 20..36 / 36..60) keep every
+// generated body above the 12u split threshold or exactly at the 6u floor, so
+// the chain always ends on a real tier.
 //
 // v0.83.0 — the GLBs are WebP-textured and carry KHR_mesh_quantization
 // (POSITION int16, NORMAL int8, TEXCOORD_0 uint16, all `normalized`), so the
@@ -122,41 +134,87 @@ function densityAt(cx, cz, systemSeed) {
 ```
 
 - Density normalized to `[0, 1]`.
-- Spawn count: `lerp(MIN, MAX, density)`, rounded to int.
-- If `density < DENSITY_FLOOR` → spawn 0 (void zones).
+- v0.85.0 — the density value is no longer a body COUNT. `densityFill()`
+  maps it through a smoothstep between `ASTEROID_VOID_DENSITY` (0.18,
+  empty space) and `ASTEROID_DENSE_DENSITY` (0.62, packed pocket), and that
+  multiplier scales each lattice site's acceptance rate. Dense pockets hold
+  more bodies, lanes stay empty.
+- If `density < DENSITY_FLOOR` → the chunk generates nothing at all.
 - `simplex2` is hand-rolled (~80 lines, MIT-style, no npm dep).
 
 ---
 
 ## 5. Chunk Generation (pure function)
 
-```js
-function generateChunk(id) {
-  const rng = mulberry32(hashChunk(id.cx, id.cz, id.systemSeed));
-  const density = densityAt(id.cx, id.cz, id.systemSeed);
-  const count = density < DENSITY_FLOOR
-    ? 0
-    : Math.round(lerp(MIN_ASTEROIDS_PER_CHUNK, MAX_ASTEROIDS_PER_CHUNK, density));
+v0.85.0 made the chunk COLLECT bodies instead of inventing them. v0.86.0
+adds the structure: bodies sit on a lattice, and WHICH lattice cells hold a
+body is decided by a cluster gate, so the field has voids, clusters and
+bunches instead of an even sprinkle.
 
-  const asteroids = [];
-  for (let i = 0; i < count; i++) {
-    const size = pickSize(rng);  // large biased toward low density, small toward high
-    asteroids.push({
-      id: `${id.cx}-${id.cz}-${i}`,
-      position: { x: (id.cx + rng()) * CHUNK_SIZE, y: 0, z: (id.cz + rng()) * CHUNK_SIZE },
-      // v0.84.0 — tier base x deterministic jitter (1.0..1.25), clamped to
-      // MIN_ASTEROID_RADIUS. Tier radii are 18 / 12 / 6 / 30 (6× / 4× / 2× /
-      // 10× SHIP_RADIUS), so a hit can halve a body and still land on a tier
-      // that exists; below 6u a hit destroys it instead of splitting.
-      radius: Math.max(MIN_ASTEROID_RADIUS, sizeRadius(size) * radiusJitter(seed, size)),
-      size, axis: randomUnitVec3(rng), spin: lerp(0.1, 0.8, rng()),
-      velocity: randomDriftVec3(rng, MAX_ASTEROID_DRIFT),
-      seed: (rng() * 1e9) | 0,
-    });
-  }
-  return { id, asteroids, densityNoise: density, generated: true };
+```js
+// ASTEROID_SPAWN_CLASSES (src/world/chunk-constants.js)
+//   band        share   pitch (= 2 x band max + gap)
+//   6..9u        62%     25u
+//   9..16u       22%     40u
+//   16..30u      10%     69u
+//   30..60u     4.5%    132u
+//   60..140u    1.3%    300u
+//  140..300u    0.2%    636u   <- titan, 100x the ship
+
+function buildSite(classIdx, i, j) {           // pure, chunk-independent
+  const cls = ASTEROID_SPAWN_CLASSES[classIdx];
+  const rng = mulberry32(hashSite(classIdx, i, j, systemSeed));
+  const radius = radiusInBand(rng(), cls.minRadius, cls.maxRadius); // u^1.7
+  const x = (i + 0.5) * cls.pitch + jitter;    // jitter over the whole cell
+  const z = (j + 0.5) * cls.pitch + jitter;
+  if (rng() >= cls.fill * occupancy(x, z)) return null;   // cluster gate
+  return { radius, position: { x, y: 0, z }, shape, axis, spin, velocity, seed };
+}
+
+// occupancy(x, z) = cloud * (BUNCH_FLOOR + BUNCH_GAIN * bunch)
+//   cloud  ~1100u noise, cut at 0.45  -> ~37 % of the plane is empty
+//   bunch  ~240u noise + ~60u grain   -> tight groups with gaps between
+//   result 0 in empty space, up to ~1.6 at a bunch centre
+
+function placedSite(classIdx, i, j) {          // + 4 rejection rules
+  let body = buildSite(classIdx, i, j);
+  if (body && insideSpawnBubble(body)) body = null;              // 80u hard floor
+  if (body && losesToSibling(classIdx, i, j, body)) body = null; // same band
+  if (body && touchesBigger(classIdx, body)) body = null;        // bigger band
+  return body;
+}
+
+// v0.87.0 — the acceptance in buildSite also carries the spawn-void gate:
+//   accept = min(0.95, fill * occupancy(x, z) * spawnVoidFactor(x, z, radius))
+//   spawnVoidFactor = smooth01((surface - 400) / 300), surface = |p| - radius
+// so the start area is a real clearing in the field, not an 80u corridor.
+
+export function generateChunk(id) {
+  // every lattice site whose centre falls inside the chunk's bounds
+  // -> asteroids[]; same id -> identical chunk; a site is the same body
+  //    no matter which chunk enumerated it.
 }
 ```
+
+**Why this shape.** Uniform random points inside one chunk overlap, and two
+bodies near a chunk border can overlap too — no per-chunk check can see the
+neighbouring chunk. The lattice fixes both: of two same-band candidates that
+would overlap, the one with the LOWER site hash wins (both sides compute the
+same pair, so exactly one survives), and a body never overlaps a placed body
+of a bigger band (`r_a + r_b + ASTEROID_GAP`, now 6u of vacuum). The rules are
+local (only cells within `radius + bandMaxRadius` are searched) and
+deterministic, so chunk borders do not exist for the spawner.
+
+**A band can only hold so much.** A band's cell pitch is twice its biggest
+radius, so a fat share on a mid band fills every cell and the bodies line up
+in a grid. That is why the shares lean on the chip band (62 %) and the big
+bands stay rare.
+
+**Result (measured, 9x9 bubble, `scripts/measure-field.mjs`).** 287 bodies,
+0..15 per chunk (38 of 81 chunks empty), radii 6.00u..104.26u (median 8.55u),
+mix 163 SMALL / 92 MEDIUM / 22 LARGE / 10 HUGE, smallest surface gap 6.19u,
+63 % of the 100u cells empty, mean nearest surface 18.7u, **0 bodies inside the
+spawn void** (nearest surface 433u), 22ms for 81 chunks.
 
 ---
 
@@ -182,6 +240,25 @@ ship position (x, z)
 - Bubble updates each frame (or every N frames for perf), centered on `shipChunk`.
 - Recently-evicted chunks stay around briefly so quick re-entry doesn't regen.
 
+**v0.87.0 — no visible pop at the bubble edge.** A body is created and
+destroyed at the bubble edge, and the closest that edge can ever be is
+`BUBBLE_RADIUS_CHUNKS * CHUNK_SIZE` (= 800u) behind the ship — the ship sits
+at the far end of its own chunk. At `BUBBLE_RADIUS_CHUNKS = 3` that was 600u,
+inside the visible range, so a 100..300u rock was seen to blink in and out.
+Two changes fix it:
+
+1. the bubble is 9×9 (81 chunks), so the edge sits at 800u;
+2. every asteroid entity scales with camera distance
+   (`ASTEROID_FADE_START_DISTANCE` 600u → `ASTEROID_FADE_END_DISTANCE` 800u,
+   smoothstep to zero), so a body is at zero size exactly where the streaming
+   layer adds or drops it. The fade multiplies into the mesh's base scale
+   (the baked models carry their radius as a non-uniform scale).
+
+Measured in the live game (Playwright, ship flown at 200u/s): bodies now
+appear/leave at 730..1244u, with render scale 0.13 at 700..800u and 0.00
+beyond 800u. Collision and physics still use `spec.radius`, not the mesh
+scale.
+
 ---
 
 ## 7. Determinism Guarantees
@@ -195,7 +272,7 @@ ship position (x, z)
 
 ## 8. Performance Budget (rough)
 
-- 49 active chunks × 6 avg asteroids ≈ **300 asteroids** live.
+- 81 active chunks × ~3.5 avg asteroids ≈ **290 asteroids** live (v0.87.0).
 - Spatial hash lookups are O(1) per query → collision broad-phase is O(asteroids in nearby cells), trivially real-time.
 - Chunk regen on first entry: ~50µs. Subsequent entries from `recentlyGone`: ~0µs.
 - Allocations during gameplay: zero in steady state (use object pools for entities).
@@ -266,7 +343,7 @@ Every moving body now collides with every other body that can physically touch i
 | bullet ↔ asteroid | `findBulletHits` (discrete + swept XZ, hash broad-phase) | bullet despawns, asteroid splits, score + power-up drop |
 | bullet ↔ ship | `findBulletShipHits` (both pools vs all ships) | bullet despawns, hull damage (shield-aware), pirate −1 HP |
 | asteroid ↔ asteroid | `findAsteroidPairs` (hash) | mass-weighted separation + elastic bounce, restitution 0.5 |
-| ship ↔ asteroid | `findShipAsteroidHits` (hash) | full separation push, two-body impulse (rock mass = r³, restitution 0.35), damage = `impactDamage(closingSpeed)` |
+| ship ↔ asteroid | `findShipAsteroidHits` (hash) | mass-weighted separation + two-body impulse (mass = r³, restitution 0.35); unshielded hull destroyed on contact, shielded hull bounces only (v0.89.0) |
 | ship ↔ ship | `findShipPairs` (hash) | mass-weighted separation + momentum exchange (restitution 0.6), ram damage to both hulls |
 | laser ↔ asteroid | `laser.getPendingHits()` (accumulated over the pulse) | asteroid destroyed, score |
 | laser ↔ ship | `findLaserShipHits` (beam capsule vs hull sphere) | once per pulse per hull: player damage or pirate −1 HP |
@@ -286,8 +363,8 @@ Not modelled on purpose: bullet ↔ bullet, bullet ↔ power-up, beam ↔ power-
 | `SHIP_RADIUS` | 3.0 | hull collision sphere |
 | `BULLET_RADIUS` | 0.15 | bullet collision sphere |
 | `SHIP_SHIP_RESTITUTION` | 0.6 | bounciness of a ship ↔ ship hit |
-| `SHIP_ASTEROID_RESTITUTION` | 0.35 | bounciness of a ship ↔ rock hit |
-| `IMPACT_DAMAGE_PER_SPEED` | 0.22 | damage per u/s of closing speed (v0.82.1, was 0.55) |
+| `SHIP_ASTEROID_RESTITUTION` | 0.35 | bounciness of the shielded ship ↔ rock bounce |
+| `IMPACT_DAMAGE_PER_SPEED` | 0.22 | ship ↔ ship ram damage per u/s of closing speed (v0.82.1, was 0.55) |
 | `IMPACT_DAMAGE_MIN` / `IMPACT_DAMAGE_MAX` | 6 / 30 | damage clamp (a graze cannot kill, a full ram cannot overkill) |
 | `RAM_DAMAGE_MIN_SPEED` | 25 u/s | slower rams bounce but do not damage |
 | `SHIP_IMPACT_COOLDOWN_S` (`src/main.js`) | 0.35 s | per-hull contact-damage throttle (push runs every frame) |
@@ -295,7 +372,7 @@ Not modelled on purpose: bullet ↔ bullet, bullet ↔ power-up, beam ↔ power-
 #### Behaviour changes
 
 - Ships are solid: player ↔ pirate, pirate ↔ pirate and pirate ↔ rock all separate and exchange momentum. Pirate ↔ pirate is bump-only (no damage) so ramming is not a free kill; the demo NPC is bump-only (it has no HP model).
-- A survivable asteroid hit **no longer teleports the hull to the spawn**. The bounce separates it and the hit costs energy by impact speed. Only a lethal hit resets.
+- v0.89.0 — **rock contact is lethal to an unshielded hull.** The player ship is destroyed on contact (GAME_OVER, respawn with the spawn shield) and a pirate is killed on contact. Only a shielded hull survives, and then the mass-weighted bounce is the whole response (no damage, no reset). The earlier `impactDamage` curve now applies to ship ↔ ship rams only.
 - The laser cuts ships. One hit per `fire()` pulse per hull, firer excluded.
 - Damage from bullets, rams and beams goes through one `applyPlayerDamage()` in `src/main.js`, so the hull/shield multipliers and the GAME_OVER transition exist once.
 
@@ -314,6 +391,21 @@ Measured in the running game (headless Chromium against the dev server, PLAYING,
 The first pass shipped 0.55 per u/s with a 60 cap: a full-speed rock ram took 60% of the hull and an 80 u/s arrival took 44, so two rocks ended a run. 0.22 with a 30 cap makes a full-speed ram cost 30% (three rams kill) and a cruise-speed hit cost ~16. The bounce and the mass asymmetry were correct before the tuning and are unchanged.
 
 The collision cost is published per frame as `window.__perf.collisionMs` (last frame), `collisionMsAvg` (EMA, α = 0.05) and `collisionMsMax` (worst since boot).
+
+#### v0.89.0 — rim-accurate shots and lethal rock contact
+
+**Edge shots missed because the model could stick out of its own hit sphere.** `pickAsteroidVariant` stretched the unit-radius model by up to `SCALE_JITTER` = ±7 % per axis (`sx, sy, sz` in 0.93..1.07), so the silhouette reached 1.07 × `spec.radius` while every collision test (bullet, laser, ship, rock↔rock) used the sphere of `spec.radius`. The outer stretch band was a no-hit zone. The three stretch axes are now normalised by their maximum: the longest axis equals exactly 1, so the farthest vertex sits at `spec.radius` and every rendered point is inside the hit sphere. The body keeps its non-uniform stretch (the shortest axis is ~0.87 × `radius`), only the overall size no longer overshoots.
+
+**Second part of the same change** — `resolveShipAsteroidImpact` now separates BOTH bodies by mass (`radius³`): the ship takes `massRock / totalMass` of the overlap, the rock takes `massShip / totalMass` at its live `getPosition()` position. Momentum along the contact normal is conserved (two-body impulse, restitution 0.35). The game rule in `src/main.js` changed from an impact-damage roll to:
+
+| hull | rock contact |
+|---|---|
+| player, no shield | ship destroyed → `destroyPlayerShip()` → GAME_OVER, hull reset at spawn (spawn shield 5 s) |
+| player, shield active | bounce only — no damage, no reset; mass + velocity vectors decide the new velocity |
+| pirate (never shielded) | destroyed (`killPirate`) |
+| demo NPC (no HP model) | bump + bounce only |
+
+**Verified:** the jitter pin walks 400 seeds (longest axis 1, each group scale ≤ `spec.radius`); the physics pins check mass-weighted separation, the exact split (ship r 3 vs rock r 5 → 125/152 and 27/152 of the overlap) and momentum conservation. Live headless run (305 library asteroids, 0 console errors): the largest visual/collision radius ratio in the field is **1.000** (0 of 305 over 1.0); a bullet passing 0.99 × r from the centre of an r = 12.645 rock counts as a hit (rock destroyed, score +50); an unshielded 90 u/s ram → GAME_OVER, hull reset at origin with the spawn shield, rock shoved 0.29 u and +1.26 u/s (theory mS/(mS+mR)·(1+e)·v = 1.35 u/s before drag); a shielded 80 u/s ram → still PLAYING, energy 100, hull rebounds to −16.9 u/s and the rock is pushed to +1.33 u/s (theory 1.42 before drag), gap opens to 21 u; a frozen pirate placed into a rock → dead (HP 0).
 
 ---
 
@@ -475,7 +567,7 @@ World tunables were previously consolidated in `src/world/constants.js`. They ar
 
 | File | Owns |
 |---|---|
-| `src/world/chunk-constants.js` | `CHUNK_SIZE`, `BUBBLE_RADIUS_CHUNKS`, `STREAMING_MARGIN_CHUNKS`, `MIN/MAX_ASTEROIDS_PER_CHUNK`, `DENSITY_FLOOR`, `RECENTLY_EVICTED_TTL_S`, `INITIAL_SYSTEM_SEED`, `MAX_ASTEROID_DRIFT`, `PLAY_PLANE_Y`, `NEBULA_RENDER_THRESHOLD` |
+| `src/world/chunk-constants.js` | `CHUNK_SIZE`, `BUBBLE_RADIUS_CHUNKS`, `STREAMING_MARGIN_CHUNKS`, `ASTEROID_SPAWN_TARGET_PER_CHUNK`, `ASTEROID_GAP`, `SPAWN_CLEAR_RADIUS`, `ASTEROID_SPAWN_CLASSES`, `ASTEROID_RADIUS_BY_SIZE`, `ASTEROID_MAX_RADIUS_BY_SIZE`, `DENSITY_FLOOR`, `RECENTLY_EVICTED_TTL_S`, `INITIAL_SYSTEM_SEED`, `MAX_ASTEROID_DRIFT`, `PLAY_PLANE_Y`, `NEBULA_RENDER_THRESHOLD` |
 | `src/world/starfield-constants.js` | `STARFIELD_COUNT/RADIUS/SIZE/SEED` |
 | `src/world/nebula-constants.js` | `NEBULA_FADE_S/MAX_OPACITY/DEBUG_DEFAULT` |
 
@@ -668,3 +760,29 @@ The full end-to-end chain after the user types `git commit -m "..."`:
 4. The next dev-server boot reads the new HEAD via Vite `define` (§16), so the chip renders the new SHA + branch.
 
 One keystroke (the `git commit`) touches the entire pipeline: local → origin → chip.
+
+## 18. Asset viewer, top menu bar, and enemy ship variants (v0.90.0)
+
+### Top menu bar (`src/ui/menu-bar.js`)
+- `createMenuBar({ debugToggle, assetToggle, initialDebug = false, initialAssetActive = false, onDebugChange, onAssetToggle })` returns `{ getDebugOverlay, setDebugOverlay, toggleDebugOverlay, isAssetViewerActive, setAssetViewerActive }`.
+- **Debug overlay is OFF by default.** Visibility is a `body` class, `debug-overlay-on`:
+  - `.debug-column` (AI debug overlay + diagnostic HUD) and `.ai-tuners-column` (AI Live Tuners) are `display: none` by default.
+  - `body.debug-overlay-on` shows both. `body.showcase-active` always shows `.ai-tuners-column` (the right column hosts the shading panel in the asset viewer) and hides `.debug-column` so it never covers the asset list.
+- The `ASSET VIEWER` / `EXIT ASSET VIEWER` button calls the same toggle as F1 and stays in sync via the `showcase:active` / `showcase:inactive` window events. The old bottom-left `#view-toggle` button was removed.
+- Layout tokens: `--menubar-height: 34px`, `--z-menubar: 14`, `--asset-viewer-width: 240px`. `#hud`, `.hud__buffs`, `.debug-column` and `.ai-tuners-column` are offset below the bar.
+
+### Asset viewer (`src/systems/showcase.js`)
+- Catalogue: **23 entries, 4 categories** — `Ships` ×3 (`Player Ship · Skyfighter`, `Pirate Ship · Crimson Raider`, `Pirate Ship · Violet Marauder`), `Asteroids` ×8 procedural shapes (↑/↓ cycles texture sets 1..5), `Baked Asteroids` ×6 Blender-baked GLBs, `Power-ups` ×6. Indices 0..22 in that order.
+- Ship entries load the real GLB via `loadShipModel(ship, url, { modelRotationY: -Math.PI / 2 })` in browser runs (Node tests skip the fetch and keep the procedural ship).
+- Left-side clickable list `.asset-viewer` (rendered from `catalogue` by `buildSidebarHtml()`), grouped by category with active highlight; clicking a row selects that asset. Bottom overlay keeps the label + index, keyboard ←/→ asset, ↑/↓ texture, drag orbit, wheel zoom, F1/Esc exit.
+- `getEntries()` returns `[{ index, label, kind, category }]`. `window.__showcase` and `window.__assetViewer` expose the API. `?showcase` or `?assets` boots straight into the viewer (screenshot scripts still use `?showcase`).
+
+### Pirate ship variants (`scripts/blender/build_pirate_ships.py`)
+- Source: `public/models/skyfighter.glb` (the player ship, orange/charcoal baked PBR). Per variant the script recolours the baked BaseColor map in HSV space (saturated paint → faction hue/sat/val, neutral steel → tinted + darkened, dark background unchanged), scales vertices for a different stance, downsizes both maps to 1024 px and exports WebP-embedded GLBs (same settings as the asteroid library).
+- Outputs (`public/models/`): `pirate-raider.glb` (Crimson Raider — red/black, wider + squatter, ~750 KB) and `pirate-vulture.glb` (Violet Marauder — violet/steel, longer + taller, ~742 KB); 10 403 tris each.
+- Runtime: `src/main.js` keeps the procedural red/violet tint + hazard texture only as boot/asset-failure fallback, then calls `loadShipModel` with the variant GLB (`modelRotationY: -Math.PI / 2`, same convention as the player ship).
+- Re-run: `blender -b --python scripts/blender/build_pirate_ships.py -- --src public/models/skyfighter.glb --out public/models [--preview /tmp/dir] [--only pirate-raider]`.
+
+### Tests
+- `tests/showcase.test.js` — 23-entry order, `getEntries()` categories, ship/pirate GLB magic + size guard, orbit/texture/material contracts.
+- `tests/menu-bar.test.js` — default-OFF debug overlay, toggle + body class + callback, asset-viewer label sync, Node-safe without DOM.

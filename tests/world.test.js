@@ -14,19 +14,30 @@ import {
   CHUNK_SIZE,
   DENSITY_FLOOR,
   INITIAL_SYSTEM_SEED,
-  MIN_ASTEROIDS_PER_CHUNK,
-  MAX_ASTEROIDS_PER_CHUNK,
   mulberry32,
   makeSimplex2,
   hashChunk,
   densityAt,
   generateChunk,
-  sizeRadius,
-  radiusJitter,
   sizeForRadius,
+  radiusInBand,
   MIN_ASTEROID_RADIUS,
   SPLIT_MIN_PARENT_RADIUS,
   SPLIT_CHILD_RADIUS_RATIO,
+  // v0.85.0 — size bands + lattice spawner.
+  ASTEROID_RADIUS_BY_SIZE,
+  ASTEROID_MAX_RADIUS_BY_SIZE,
+  ASTEROID_GAP,
+  SPAWN_CLEAR_RADIUS,
+  // v0.87.0 — the empty zone the player spawns in + the fade that
+  // hides the streaming bubble edge.
+  SPAWN_VOID_RADIUS,
+  ASTEROID_FADE_START_DISTANCE,
+  ASTEROID_FADE_END_DISTANCE,
+  // v0.86.0 — cluster bands + big-rock ceiling.
+  ASTEROID_SPAWN_CLASSES,
+  MAX_ASTEROID_RADIUS,
+  validateSpawnShares,
 } from '../src/world/index.js';
 
 // ---------------------------------------------------------------------------
@@ -191,23 +202,121 @@ test('generateChunk: respects DENSITY_FLOOR (low-density chunks have 0 asteroids
   assert.ok(chunk.densityNoise < DENSITY_FLOOR);
 });
 
-test('generateChunk: asteroid count is in [MIN, MAX] when density >= floor', () => {
+test('generateChunk: the count follows the field, not a fixed per-chunk number', () => {
+  // v0.85.0 — the count is no longer lerp(MIN, MAX, density). It falls out
+  // of the lattice acceptance rate and the density gate. What must hold:
+  // no chunk explodes, the counts differ between chunks, and dense pockets
+  // hold more bodies than thin ones.
+  const counts = [];
   for (let i = 0; i < 30; i++) {
     const cx = (i * 11) | 0;
     const cz = (i * 7) | 0;
-    const d = densityAt(cx, cz, INITIAL_SYSTEM_SEED);
-    if (d < DENSITY_FLOOR) continue;
     const chunk = generateChunk({ cx, cz, systemSeed: INITIAL_SYSTEM_SEED });
-    const expected = Math.round(
-      MIN_ASTEROIDS_PER_CHUNK + (MAX_ASTEROIDS_PER_CHUNK - MIN_ASTEROIDS_PER_CHUNK) * d,
+    assert.ok(
+      chunk.asteroids.length <= 24,
+      `chunk (${cx},${cz}) holds ${chunk.asteroids.length} bodies`,
     );
-    assert.equal(
-      chunk.asteroids.length,
-      expected,
-      `count mismatch at (${cx},${cz}) density=${d.toFixed(3)}: ` +
-      `expected ${expected}, got ${chunk.asteroids.length}`,
-    );
+    counts.push({ d: chunk.densityNoise, n: chunk.asteroids.length });
   }
+  assert.ok(
+    new Set(counts.map((c) => c.n)).size >= 3,
+    'every chunk holds the same count — no variation in the field',
+  );
+  const avg = (xs) => xs.reduce((s, c) => s + c.n, 0) / Math.max(1, xs.length);
+  const dense = counts.filter((c) => c.d >= 0.5);
+  const thin = counts.filter((c) => c.d < 0.35);
+  assert.ok(dense.length > 0 && thin.length > 0, 'need both a dense and a thin chunk to compare');
+  assert.ok(
+    avg(dense) > avg(thin),
+    `dense pockets hold ${avg(dense).toFixed(1)} bodies, thin ones ${avg(thin).toFixed(1)}`,
+  );
+});
+
+test('v0.85.0 — no two asteroids overlap, also across chunk borders', () => {
+  // The user: the rocks must not clump and must not stick inside each
+  // other. Every pair in a 7x7 chunk block (24 chunk borders) is tested,
+  // because that is where the old per-chunk placement broke down. The
+  // block is 7x7 (not 5x5) because v0.87.0 keeps the spawn void empty in
+  // the middle, and a 5x5 block around the origin holds too few bodies.
+  const all = [];
+  for (let cx = -3; cx <= 3; cx++) {
+    for (let cz = -3; cz <= 3; cz++) {
+      for (const a of generateChunk({ cx, cz, systemSeed: INITIAL_SYSTEM_SEED }).asteroids) {
+        all.push(a);
+      }
+    }
+  }
+  assert.ok(all.length > 60, `expected a real field, got ${all.length} bodies`);
+  let closest = Infinity;
+  for (let i = 0; i < all.length; i++) {
+    for (let j = i + 1; j < all.length; j++) {
+      const a = all[i];
+      const b = all[j];
+      const gap =
+        Math.hypot(a.position.x - b.position.x, a.position.z - b.position.z) -
+        a.radius -
+        b.radius;
+      if (gap < closest) closest = gap;
+      assert.ok(
+        gap >= ASTEROID_GAP - 1e-9,
+        `${a.id} (r=${a.radius.toFixed(1)}) and ${b.id} (r=${b.radius.toFixed(1)}) ` +
+        `have only ${gap.toFixed(2)}u of free space between them`,
+      );
+    }
+  }
+  assert.ok(closest < 8, `the field is too loose: the closest pair keeps ${closest.toFixed(1)}u apart`);
+});
+
+test('v0.85.0 — the player spawn stays clear of asteroids', () => {
+  // The ship starts at the origin; a 60u landmark rock must not sit there.
+  for (const cx of [-1, 0]) {
+    for (const cz of [-1, 0]) {
+      for (const a of generateChunk({ cx, cz, systemSeed: INITIAL_SYSTEM_SEED }).asteroids) {
+        const surface = Math.hypot(a.position.x, a.position.z) - a.radius;
+        assert.ok(
+          surface >= SPAWN_CLEAR_RADIUS - 1e-9,
+          `${a.id} pokes ${surface.toFixed(1)}u into the spawn bubble`,
+        );
+      }
+    }
+  }
+});
+
+test('v0.87.0 — the player spawns inside an empty zone of the field', () => {
+  // The user: the ship must start in a void, not 80u in front of the
+  // nearest cluster. `spawnVoidFactor` zeroes the spawn gate inside
+  // SPAWN_VOID_RADIUS (measured on the SURFACE), so no body may reach in,
+  // however big it is. 5x5 chunks around the origin cover the radius.
+  let inside = 0;
+  let outside = 0;
+  for (let cx = -2; cx <= 2; cx++) {
+    for (let cz = -2; cz <= 2; cz++) {
+      for (const a of generateChunk({ cx, cz, systemSeed: INITIAL_SYSTEM_SEED }).asteroids) {
+        const surface = Math.hypot(a.position.x, a.position.z) - a.radius;
+        assert.ok(
+          surface >= SPAWN_VOID_RADIUS - 1e-9,
+          `${a.id} (r=${a.radius.toFixed(1)}) reaches ${surface.toFixed(1)}u into the spawn void`,
+        );
+        if (surface < SPAWN_VOID_RADIUS + 200) inside++;
+        else outside++;
+      }
+    }
+  }
+  // The void is a clearing, not a hole in an otherwise empty field.
+  assert.ok(outside > 10, `the field must still exist outside the void, got ${outside}`);
+});
+
+test('v0.87.0 — the distance fade ends at the nearest streaming-bubble edge', () => {
+  // A body enters/leaves the field at the bubble edge, and the closest
+  // that edge can be is BUBBLE_RADIUS_CHUNKS * CHUNK_SIZE behind the ship
+  // (the ship sits at the far end of its own chunk). The fade must be
+  // finished there, otherwise a 300u rock pops in or out of view.
+  assert.equal(ASTEROID_FADE_END_DISTANCE, BUBBLE_RADIUS_CHUNKS * CHUNK_SIZE);
+  assert.ok(ASTEROID_FADE_START_DISTANCE < ASTEROID_FADE_END_DISTANCE);
+  assert.ok(
+    ASTEROID_FADE_END_DISTANCE - ASTEROID_FADE_START_DISTANCE >= 100,
+    'the fade band must be wide enough to stay smooth at MAX_SPEED (200u/s)',
+  );
 });
 
 test('generateChunk: asteroid positions are inside the chunk', () => {
@@ -229,39 +338,72 @@ test('generateChunk: asteroid positions are inside the chunk', () => {
   }
 });
 
-test('radiusJitter: deterministic, inside band, and spread across the field', () => {
-  // v0.81.0 — the field must not be clones: measure the actual spread of a
-  // real chunk's radii per tier.
-  const seen = new Set();
-  for (let seed = 0; seed < 200; seed++) {
-    const m = radiusJitter(seed, 1);
-    assert.equal(m, radiusJitter(seed, 1));
-    // v0.84.0 — the band starts at 1.0: a tier radius is the MINIMUM size of
-    // its tier, so a shrunk body can never fall under the split floor.
-    assert.ok(m >= 1.0 && m <= 1.25, `MEDIUM jitter ${m} out of band`);
-    seen.add(Math.round(m * 1000));
+test('radiusInBand: monotonic, inside the band, biased toward the small end', () => {
+  // v0.86.0 — the spawner bands, not the tiers, are what a radius comes
+  // from. The draw is curved with u^1.7, so the small end of a band is
+  // common and the big end is rare.
+  for (const cls of ASTEROID_SPAWN_CLASSES) {
+    const lo = cls.minRadius;
+    const hi = cls.maxRadius;
+    let prev = -Infinity;
+    for (let k = 0; k <= 20; k++) {
+      const r = radiusInBand(k / 20, lo, hi);
+      assert.ok(r >= lo && r <= hi, `band ${lo}..${hi}: ${r}u outside`);
+      assert.ok(r > prev, `band ${lo}..${hi}: radius not monotonic at u=${k / 20}`);
+      prev = r;
+    }
+    assert.ok(
+      radiusInBand(0.5, lo, hi) - lo < (hi - lo) * 0.35,
+      `band ${lo}..${hi}: the median draw must sit in the small half of the band`,
+    );
   }
-  // 200 draws over a 250-value band: a healthy hash lands ~140 distinct
-  // values. Anything under 100 means the multiplier is quantised too coarsely.
-  assert.ok(seen.size > 100, `jitter too coarse: only ${seen.size} distinct values`);
-  for (let seed = 0; seed < 50; seed++) {
-    const m = radiusJitter(seed, 3);
-    assert.ok(m >= 1.0 && m <= 1.25, `HUGE jitter ${m} out of band`);
+  // Out-of-range and missing-band inputs stay sane instead of producing NaN.
+  assert.equal(radiusInBand(-1, 6, 9), 6);
+  assert.equal(radiusInBand(2, 6, 9), 9);
+  assert.equal(radiusInBand(0.5, undefined, undefined), MIN_ASTEROID_RADIUS);
+});
+
+test('v0.86.0 — spawn band shares sum to 100 and the biggest rock is 100x ship', () => {
+  assert.equal(validateSpawnShares(), true, 'band shares must total 100 %');
+  assert.equal(validateSpawnShares([{ share: 60 }, { share: 39 }]), false);
+  assert.equal(MAX_ASTEROID_RADIUS, 300, 'the titan ceiling is 100 x SHIP_RADIUS (3.0)');
+  assert.equal(ASTEROID_SPAWN_CLASSES[ASTEROID_SPAWN_CLASSES.length - 1].maxRadius, 300);
+  // Smallest band starts at the 2x-ship floor and the bands chain upward.
+  assert.equal(ASTEROID_SPAWN_CLASSES[0].minRadius, MIN_ASTEROID_RADIUS);
+  for (let i = 1; i < ASTEROID_SPAWN_CLASSES.length; i++) {
+    assert.ok(
+      ASTEROID_SPAWN_CLASSES[i].minRadius >= ASTEROID_SPAWN_CLASSES[i - 1].maxRadius - 1e-9,
+      'bands must not overlap',
+    );
   }
 });
 
-test('radiusJitter: creates real size variety inside one chunk', () => {
-  const chunk = generateChunk({ cx: 3, cz: -4, systemSeed: INITIAL_SYSTEM_SEED });
-  const bySize = new Map();
-  for (const a of chunk.asteroids) {
-    if (!bySize.has(a.size)) bySize.set(a.size, []);
-    bySize.get(a.size).push(a.radius);
+test('v0.86.0 — every radius sits in a spawn band and the field spans 6u..300u', () => {
+  const all = [];
+  for (let cx = -3; cx <= 3; cx++) {
+    for (let cz = -3; cz <= 3; cz++) {
+      for (const a of generateChunk({ cx, cz, systemSeed: INITIAL_SYSTEM_SEED }).asteroids) {
+        all.push(a);
+      }
+    }
   }
-  const medium = bySize.get(1) || [];
-  if (medium.length >= 2) {
-    assert.ok(Math.max(...medium) / Math.min(...medium) > 1.05,
-      'same-tier asteroids must not be identical sizes');
+  assert.ok(all.length > 80, `expected a real field, got ${all.length} bodies`);
+  let min = Infinity;
+  let max = 0;
+  for (const a of all) {
+    const band = ASTEROID_SPAWN_CLASSES.find(
+      (c) => a.radius >= c.minRadius - 1e-9 && a.radius <= c.maxRadius + 1e-9,
+    );
+    assert.ok(band, `${a.id}: ${a.radius}u is outside every spawn band`);
+    assert.equal(a.size, sizeForRadius(a.radius), `${a.id}: size does not match radius`);
+    assert.ok(a.radius >= MIN_ASTEROID_RADIUS && a.radius <= MAX_ASTEROID_RADIUS,
+      `${a.id}: ${a.radius}u outside the global 6..300u range`);
+    if (a.radius < min) min = a.radius;
+    if (a.radius > max) max = a.radius;
   }
+  assert.ok(min >= MIN_ASTEROID_RADIUS && min < 7, `the smallest rock is ${min.toFixed(2)}u, not the 2x-ship floor`);
+  assert.ok(max / min >= 8, `the field only spans ${(max / min).toFixed(1)}x — the rocks look alike`);
+  assert.ok(max >= 40, `the biggest rock is only ${max.toFixed(1)}u; the field needs landmarks`);
 });
 
 test('v0.84.0 — split ladder: halves stay >= 2x ship size, size tier follows the radius', () => {
@@ -281,9 +423,9 @@ test('v0.84.0 — split ladder: halves stay >= 2x ship size, size tier follows t
       }
     }
   }
-  // Tier lookup is monotonic from BIG to SMALL.
-  assert.equal(sizeForRadius(30), 3);
-  assert.equal(sizeForRadius(18), 0);
+  // Tier lookup is monotonic from BIG to SMALL (v0.85.0 band edges).
+  assert.equal(sizeForRadius(40), 3);
+  assert.equal(sizeForRadius(24), 0);
   assert.equal(sizeForRadius(12), 1);
   assert.equal(sizeForRadius(6), 2);
   assert.equal(sizeForRadius(4.5), 2, 'below the floor still maps to SMALL, never undefined');
@@ -293,20 +435,14 @@ test('generateChunk: asteroid sizes are valid tiers (v0.71.0 — added HUGE tier
   for (let i = 0; i < 5; i++) {
     const chunk = generateChunk({ cx: i, cz: i, systemSeed: INITIAL_SYSTEM_SEED });
     for (const a of chunk.asteroids) {
-      // v0.71.0 — size tier set extended from [0, 1, 2] to [0, 1, 2, 3]
-      // to add the HUGE tier (radius 30, 10× SHIP_RADIUS).
       assert.ok(a.size >= 0 && a.size <= 3, `bad size: ${a.size}`);
       const r = a.radius;
-      // v0.84.0 — radius = tier base x jitter (1.0..1.25), so the tier
-      // radius is the floor and no body is smaller than 2x ship size.
-      const base = { 0: 18, 1: 12, 2: 6, 3: 30 }[a.size];
-      const min = base;
-      const max = base * 1.25;
-      assert.ok(r >= min && r <= max,
-        `radius ${r} outside tier ${a.size} band [${min}, ${max}]`);
-      assert.equal(r, sizeRadius(a.size) * radiusJitter(a.seed, a.size),
-        `radius not reproducible from sizeRadius x radiusJitter for size ${a.size}`);
-      assert.ok(radiusJitter(a.seed, a.size) >= 1.0 && radiusJitter(a.seed, a.size) <= 1.25);
+      // v0.85.0 — each tier is a radius BAND (6..9 / 9..20 / 20..36 /
+      // 36..60), not a base radius with a jitter on top.
+      const min = ASTEROID_RADIUS_BY_SIZE[a.size];
+      const max = ASTEROID_MAX_RADIUS_BY_SIZE[a.size];
+      assert.ok(r >= min && r < max,
+        `radius ${r} outside tier ${a.size} band [${min}, ${max})`);
       assert.ok(r >= MIN_ASTEROID_RADIUS,
         `generated radius ${r} is below the 2x-ship floor`);
     }
@@ -438,14 +574,15 @@ test('chunkKey: rejects non-integer coords', () => {
   assert.throws(() => chunkKey('x', 0), /must be integers/);
 });
 
-test('updateStreamingBubble: first call at origin populates (2R+1)² chunks for default R=3', () => {
+test('updateStreamingBubble: first call at origin populates (2R+1)² chunks', () => {
   const w = createWorld({ systemSeed: INITIAL_SYSTEM_SEED });
+  const expected = (2 * BUBBLE_RADIUS_CHUNKS + 1) ** 2;
   const delta = updateStreamingBubble(w, { x: 0, y: 0, z: 0 }, 0);
-  assert.equal(delta.totalActive, 49, `expected 49 chunks, got ${delta.totalActive}`);
-  assert.equal(delta.added.length, 49);
+  assert.equal(delta.totalActive, expected, `expected ${expected} chunks, got ${delta.totalActive}`);
+  assert.equal(delta.added.length, expected);
   assert.equal(delta.reactivated.length, 0);
   assert.equal(delta.evicted.length, 0);
-  assert.equal(w.active.size, 49);
+  assert.equal(w.active.size, expected);
   assert.equal(w.recentlyGone.size, 0);
 });
 

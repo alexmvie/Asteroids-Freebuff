@@ -35,9 +35,12 @@ function fakeShip(x, z, radius = 3) {
 }
 
 function fakeRock(x, z, radius, vel = { x: 0, z: 0 }) {
+  // Live position object, like the real asteroid (its getPosition() is the
+  // mesh position the collision response may push).
+  const pos = { x, y: 0, z };
   const state = { x: vel.x, z: vel.z };
   return {
-    getPosition: () => ({ x, y: 0, z }),
+    getPosition: () => pos,
     getRadius: () => radius,
     getVelocity: () => ({ x: state.x, z: state.z }),
     setVelocity: (vx, vz) => {
@@ -176,13 +179,31 @@ test('resolveShipAsteroidImpact: no contact returns null', () => {
   assert.equal(resolveShipAsteroidImpact(fakeShip(0, 0), fakeRock(80, 0, 2)), null);
 });
 
-test('resolveShipAsteroidImpact: hull is pushed fully out of the rock', () => {
+test('resolveShipAsteroidImpact: mass-weighted separation — both bodies move, the light hull almost all of it', () => {
   const ship = fakeShip(4, 0, 3);
   const rock = fakeRock(0, 0, 5);
   const impact = resolveShipAsteroidImpact(ship, rock);
   assert.ok(impact);
-  const dist = Math.hypot(ship.position.x, ship.position.z);
+  const dist = Math.hypot(
+    ship.position.x - rock.getPosition().x,
+    ship.position.z - rock.getPosition().z,
+  );
   assert.ok(Math.abs(dist - 8) < 1e-6, `expected distance 8, got ${dist}`);
+  // Mass = r³: ship 27, rock 125. Overlap 4 → ship moves 4×125/152, rock 4×27/152.
+  assert.ok(Math.abs(ship.position.x - (4 + 4 * 125 / 152)) < 1e-6);
+  assert.ok(Math.abs(rock.getPosition().x - (-4 * 27 / 152)) < 1e-6);
+});
+
+test('resolveShipAsteroidImpact: two-body momentum is conserved along the normal', () => {
+  const ship = fakeShip(0, 0, 3);
+  ship.velocity.x = 40;
+  const rock = fakeRock(6.5, 0, 5);
+  const massShip = 27;
+  const massRock = 125;
+  const before = massShip * ship.velocity.x;
+  resolveShipAsteroidImpact(ship, rock);
+  const after = massShip * ship.velocity.x + massRock * rock.getVelocity().x;
+  assert.ok(Math.abs(after - before) < 1e-6, `momentum ${before} → ${after}`);
 });
 
 test('resolveShipAsteroidImpact: a heavy rock bounces the hull back', () => {

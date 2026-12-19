@@ -20,19 +20,19 @@
  *
  * ## Cell size
  *
- * The caller chooses `cellSize`. Standard values for the MVP are 16u
- * (asteroids) and 8u (ships). Cells are large enough that NO entity in
- * the game spans multiple cells (max asteroid diameter is 10u, max ship
- * diameter is 6u) — single-cell insertion is correct without spanning.
+ * The caller chooses `cellSize`. v0.85.0 values are 64u (asteroids) and
+ * 8u (ships). 64u because asteroid radii now span 6u..60u: an entity is
+ * only inserted into ONE cell, which is not enough for a body wider than
+ * a cell, but a 3x3 query still finds it as long as the cell is at least
+ * as big as the largest combined radius.
  *
  * ## Query radius
  *
  * `queryCandidates(x, z)` is a 3x3 cell neighborhood scan centered on the
- * query point's cell. The diagonal corner of the 3x3 neighborhood is
- * at distance `sqrt(2) * cellSize` from the query center. For a 16u cell,
- * that's ~22.6u — sufficient to catch any pair whose combined radius is
- * ≤ cellSize (the asteroid↔asteroid worst case is 10u; covered comfortably
- * with safety margin).
+ * query point's cell. The guaranteed reach is one full cell (the corners
+ * reach `sqrt(2) * cellSize`), so `cellSize` must be at least the largest
+ * combined radius of a pair the narrow phase has to test — 63u for
+ * ship ↔ 60u asteroid, hence 64u.
  *
  * For queries that need to scan further than `sqrt(2) * cellSize`, build
  * a hash with a larger `cellSize` — the 3x3 scan pattern is fixed.

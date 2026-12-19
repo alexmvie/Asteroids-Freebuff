@@ -17,13 +17,16 @@
  */
 
 /**
- * Asteroid size tier (v0.84.0 — the ladder halves cleanly).
- *   0 = large  (radius 18, 6× ship)
- *   1 = medium (radius 12, 4× ship)
- *   2 = small  (radius 6, 2× ship — the floor)
- *   3 = huge   (radius 30, 10× ship)
+ * Asteroid size tier (v0.86.0 — the tier is a LABEL for the score table).
+ *   0 = large  20 .. 36u   (7×..12× ship)
+ *   1 = medium  9 .. 20u   (3×..7× ship)
+ *   2 = small   6 ..  9u   (2×..3× ship, the floor)
+ *   3 = huge   36 .. 300u  (12×..100× ship, landmark / titan)
  * A hit halves the radius; below 6u the body is destroyed instead of
- * splitting (see MIN_ASTEROID_RADIUS / SPLIT_MIN_PARENT_RADIUS).
+ * splitting (see MIN_ASTEROID_RADIUS / SPLIT_MIN_PARENT_RADIUS). The tier
+ * edges are the `sizeForRadius` thresholds, so `size` always agrees with
+ * `radius`. The SPAWNER uses its own finer bands (6..9 / 9..16 / 16..30 /
+ * 30..60 / 60..140 / 140..300) in `ASTEROID_SPAWN_CLASSES`.
  * @typedef {0|1|2|3} AsteroidSize
  */
 
@@ -46,7 +49,7 @@
  * @property {string}   id          // stable within the chunk, e.g. "12-7-3"
  * @property {string}   shape       // v0.69.6 — one of SHAPE_TYPES (see src/world/chunk-constants.js)
  * @property {Vec3}     position    // world space
- * @property {number}   radius      // collision + render radius
+ * @property {number}   radius      // 6..300u, inside one spawn band
  * @property {AsteroidSize} size
  * @property {Vec3}     axis        // unit rotation axis
  * @property {number}   spin        // rad/s, around `axis`

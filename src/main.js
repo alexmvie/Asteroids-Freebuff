@@ -14,6 +14,9 @@ import {
   getActiveChunks,
   CHUNK_SIZE,
   BUBBLE_RADIUS_CHUNKS,
+  // v0.86.0 — the asteroid broad-phase cell derives from the biggest rock.
+  MAX_ASTEROID_RADIUS,
+  ASTEROID_GAP,
 } from './world/index.js';
 import { createInputSystem } from './systems/input.js';
 import {
@@ -48,6 +51,7 @@ import {
 import { createAiTunersPanel } from './ui/ai-tuners-panel.js';
 import { createShadingPanel } from './ui/shading-panel.js';
 import { createColumnToggle } from './ui/column-toggle.js';
+import { createMenuBar } from './ui/menu-bar.js';
 import { VERSION } from './version-constants.js';
 // __BRANCH__ + __COMMIT__ are Vite-define globals, populated from git at
 // config-load time in vite.config.js. See that file for the rationale
@@ -68,6 +72,7 @@ import { CAPTURE_PIXEL_RATIO } from './scene/resolution-constants.js';
 import { SHADOW_LEGACY_FRUSTUM_HALF_SIZE } from './scene/lighting-constants.js';
 import { setAsteroidShadowCastDistance } from './entities/asteroid.js';
 import { loadAsteroidModels } from './entities/asteroid-models.js';
+import { createStation } from './entities/station.js';
 
 // ---- Radar radius (v0.59.0 + v0.62.0) -----------------------------------
 // Multiplier on the streaming bubble radius (= CHUNK_SIZE ×
@@ -244,6 +249,13 @@ const perfSnapshot = {
   sceneTris: 0,
   asteroids: 0,
   resolution: adaptiveResolution.getState(),
+  // v0.80.0 — time spent inside `processCollisions()` per frame (ms).
+  // `collisionMs` is the last frame, `collisionMsAvg` an exponential
+  // moving average (α=0.05 ≈ 20-frame window), `collisionMsMax` the
+  // worst frame since boot. Read by the collision perf check.
+  collisionMs: 0,
+  collisionMsAvg: 0,
+  collisionMsMax: 0,
 };
 if (typeof window !== 'undefined') {
   window.__perf = perfSnapshot;
@@ -257,39 +269,45 @@ if (typeof window !== 'undefined') {
   });
 }
 
+// ---- v0.91.0 — Space station ('Kestrel Deep') ---------------------------
+// Fixed landmark near the spawn: loaded async from /models/space-station.glb,
+// placed at STATION_POSITION with STATION_YAW (see world/station-footprint.js).
+// createStation never throws and never blocks boot; update(dt) spins the
+// habitat ring, chases the running lights and blinks the red beacons.
+const station = createStation({ scene });
+
 const showcase = createShowcase({ scene, camera, nebula, updateLighting, canvas: renderer.domElement });
 if (typeof window !== 'undefined') {
   window.__showcase = showcase;
+  window.__assetViewer = showcase;
   // v0.73.3 — expose the live scene for the automation/quality loop
   // (light + material introspection from headless scripts). v0.73.5
   // adds `lighting` (the sun/fill light handles) for the same loop.
   window.__app = { scene, camera, renderer, lighting };
+  window.__app.station = station;
   // URL boot: `?showcase` starts the page directly in the object viewer
   // (no game). Used by the visual iteration loop to screenshot objects.
   try {
-    if (new URLSearchParams(window.location.search).has('showcase')) {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('showcase') || params.has('assets')) {
       showcase.activate();
     }
   } catch { /* SSR */ }
 
-  // v0.72.3 — view-toggle button (bottom-left): the visible clickable
-  // control for the game ↔ object-viewer switch (same action as F1).
-  // The label flips while the showcase is active, driven by the same
-  // showcase:active / showcase:inactive events the automation loop
-  // uses. The initial state is seeded explicitly because a `?showcase`
-  // URL boot fires showcase:active BEFORE this listener is registered.
-  const viewToggle = document.getElementById('view-toggle');
-  if (viewToggle) {
-    const setViewToggle = (isShowcase) => {
-      viewToggle.textContent = isShowcase ? 'EXIT OBJECT VIEW' : 'OBJECT VIEW';
-      viewToggle.classList.toggle('view-toggle--active', isShowcase);
-      viewToggle.setAttribute('aria-pressed', String(isShowcase));
-    };
-    viewToggle.addEventListener('click', () => showcase.toggle());
-    window.addEventListener('showcase:active', () => setViewToggle(true));
-    window.addEventListener('showcase:inactive', () => setViewToggle(false));
-    setViewToggle(showcase.isActive());
-  }
+  // v0.90.0 — top menu bar: debug overlay toggle (default OFF) + game ↔
+  // asset viewer switch. Replaces the old bottom-left OBJECT VIEW button;
+  // the label/active state is synced on showcase:active/inactive and seeded
+  // from showcase.isActive() for `?showcase` / `?assets` URL boots.
+  const menuBar = createMenuBar({
+    debugToggle: document.getElementById('menu-debug-toggle'),
+    assetToggle: document.getElementById('menu-asset-viewer'),
+    initialDebug: false,
+    initialAssetActive: showcase.isActive(),
+    onAssetToggle: () => showcase.toggle(),
+  });
+  window.addEventListener('showcase:active', () => menuBar.setAssetViewerActive(true));
+  window.addEventListener('showcase:inactive', () => menuBar.setAssetViewerActive(false));
+  window.__menuBar = menuBar;
 
   // v0.73.5 — Shading Tuner Panel (object view). Replaces the AI Live
   // Tuners in the right column while the object viewer is active:
@@ -569,6 +587,7 @@ const demoAi = createDemoAi({
 // textured with the v0.57.0 procedural hazard pattern so the pirates
 // look visibly distinct from the smooth white/cyan player + demo AI.
 const PIRATE_RED = 0xff3333;
+const PIRATE_VIOLET = 0xb44cff;
 
 // v0.57.0: generate the shared pirate texture ONCE. Browser-only:
 // `createPirateTexture` throws in Node because it uses
@@ -621,16 +640,22 @@ const pirate1 = createDemoAi({
     rng: () => 0,
   },
 });
+// v0.90.0 — the procedural red/hazard ship is only the boot fallback now.
+// The real pirate ship GLBs (recoloured Skyfighter hulls built by
+// scripts/blender/build_pirate_ships.py) are swapped in right below.
 tintShipAs(pirate1.getShip(), PIRATE_RED);
 pirate1.getShip().reset({ x: 100, y: 0, z: 80 });
 pirateHps.set(pirate1.getShip(), PIRATE_MAX_HP);
 
 // v0.57.0: apply the procedural pirate texture (hazard stripes +
-// warning triangles) so the pirates look visibly distinct from the
-// smooth cyan-winged player/demo AI ships. The texture is generated
-// ONCE and shared between both pirates (canvas paint is the
-// expensive bit; the THREE.CanvasTexture wrapper is reusable).
+// warning triangles) so the procedural fallback still reads as hostile
+// if the GLB fails to load. The GLB swap replaces it in normal runs.
 applyPirateTexture(pirate1.getShip(), pirateTexture);
+loadShipModel(pirate1.getShip(), '/models/pirate-raider.glb', { modelRotationY: -Math.PI / 2 }).then((result) => {
+  if (result.success && typeof console !== 'undefined') {
+    console.log(`[main] pirate-raider.glb loaded for pirate 1 (scale=${result.scale.toFixed(2)}, -90° Y)`);
+  }
+});
 
 // Pirate 2 — spawns at (-100, -80) facing toward origin.
 const pirate2 = createDemoAi({
@@ -645,10 +670,34 @@ const pirate2 = createDemoAi({
     rng: () => 0.5,
   },
 });
-tintShipAs(pirate2.getShip(), PIRATE_RED);
+tintShipAs(pirate2.getShip(), PIRATE_VIOLET);
 pirate2.getShip().reset({ x: -100, y: 0, z: -80 });
 pirateHps.set(pirate2.getShip(), PIRATE_MAX_HP);
 applyPirateTexture(pirate2.getShip(), pirateTexture);
+loadShipModel(pirate2.getShip(), '/models/pirate-vulture.glb', { modelRotationY: -Math.PI / 2 }).then((result) => {
+  if (result.success && typeof console !== 'undefined') {
+    console.log(`[main] pirate-vulture.glb loaded for pirate 2 (scale=${result.scale.toFixed(2)}, -90° Y)`);
+  }
+});
+
+// v0.80.0 — collision-test handles for the headless verification run:
+// both hulls, the streaming field, the laser and the bullet pools, on the
+// EXISTING `window.__app` object (no new global). `pirateHp()` reads the
+// pirate HP map so a script can count hits without parsing the screen.
+if (typeof window !== 'undefined' && window.__app) {
+  window.__app.debug = {
+    ship,
+    pirates: [pirate1, pirate2],
+    field,
+    laser,
+    playerBullets,
+    aiBullets,
+    // Live HP map (ship → hp): scripts read it and can reset a pirate
+    // to full HP between impact tests.
+    pirateHps,
+    pirateHp: (ai) => pirateHps.get(ai.getShip()) ?? 0,
+  };
+}
 
 // Same GLB swap for the AI demo ship, so the player and the NPC match.
 loadShipModel(demoAi.getShip(), '/models/skyfighter.glb', { modelRotationY: -Math.PI / 2 }).then((result) => {
@@ -761,6 +810,17 @@ const laserShipHits = new Set();
 let lastLaserPulseId = 0;
 
 /**
+ * End the run on a lethal hit: transition to GAME_OVER, announce it and
+ * reset the hull to the spawn (which also grants the spawn shield).
+ * Shared by the damage path and the outright-destruction path.
+ */
+function triggerPlayerDeath() {
+  stateMachine.transition(State.GAME_OVER, { finalScore: score });
+  bus.emit('game:over', { finalScore: score });
+  ship.reset({ x: 0, y: 0, z: 0 });
+}
+
+/**
  * Damage the playable ship and handle the consequences (game over +
  * respawn on a lethal hit). All ship-damage paths funnel through here so
  * the hull/shield multipliers and the GAME_OVER transition exist once.
@@ -771,15 +831,20 @@ let lastLaserPulseId = 0;
 function applyPlayerDamage(amount) {
   const remaining = ship.takeDamage(amount * ship.getDamageMultiplier());
   if (ship.isDead() || remaining <= 0) {
-    stateMachine.transition(State.GAME_OVER, { finalScore: score });
-    bus.emit('game:over', { finalScore: score });
-    // Only a LETHAL hit resets the hull. A survivable hit now keeps the
-    // ship where it is and trusts the bounce to separate it (v0.80.0) —
-    // the old teleport-to-spawn on every graze hid the impact physics.
-    ship.reset({ x: 0, y: 0, z: 0 });
+    triggerPlayerDeath();
     return true;
   }
   return false;
+}
+
+/**
+ * Destroy the playable ship outright (v0.89.0 — an unshielded hull that
+ * touches an asteroid). The hull buff multiplier does not apply: this is
+ * not a damage roll, the ship is gone.
+ */
+function destroyPlayerShip() {
+  ship.takeDamage(ship.getEnergy());
+  triggerPlayerDeath();
 }
 
 // ---- AI tuning metrics (exposed to browser automation) ------------------
@@ -942,10 +1007,13 @@ function processCollisions(dt) {
   // untouched (only positions move), so this same hash stays valid for
   // the powerup + bullet queries further down.
   //
-  // cellSize=16 covers the max-combined-radius worst case
-  // (5+5=10u asteroid↔asteroid) with comfortable safety margin —
-  // sqrt(2)*16 ≈ 22.6u diagonal reach. Rebuild is ~0.05ms at MVP scale.
-  const asteroidHash = createSpatialHash({ cellSize: 16 });
+  // v0.86.0 — cellSize covers the largest rock↔rock pair: a titan can have
+  // a 300u radius, so two of them close at 2 x 300 + ASTEROID_GAP. The 3x3
+  // query only guarantees a reach of ONE cell, so the old 16u cell (tuned
+  // for 5u rocks) would have made the big landmarks invisible to the
+  // broad-phase. The field is sparse (about 4 bodies per 200u chunk), so
+  // the larger cells cost almost nothing.
+  const asteroidHash = createSpatialHash({ cellSize: 2 * MAX_ASTEROID_RADIUS + ASTEROID_GAP });
   asteroidHash.rebuild(asteroids);
 
   // ---- Asteroid ↔ asteroid (push apart + elastic bounce) ------------
@@ -959,12 +1027,17 @@ function processCollisions(dt) {
     }
   }
 
-  // ---- Ship ↔ asteroid (every ship, v0.80.0) ---------------------------
-  // Real response instead of a vanish: the hull is pushed out along the
-  // contact normal, hull and rock exchange momentum (rock mass = r³, so a
-  // large asteroid is effectively a wall), and the hull takes damage that
-  // scales with the impact speed. Contact damage is throttled; the push
-  // is not, so a ship can never end up inside a rock.
+  // ---- Ship ↔ asteroid (every ship; v0.89.0 — rock contact is lethal) --
+  // A rock is a wall, not a damage roll. `resolveShipAsteroidImpact`
+  // separates the two bodies by mass (radius³) and exchanges momentum
+  // along the contact normal, so the hull is always out of the rock:
+  //   - unshielded player hull → destroyed on contact (GAME_OVER)
+  //   - shielded player hull   → the bounce IS the whole response (no
+  //                              damage, no reset; mass + vectors decide
+  //                              where it goes)
+  //   - pirate (no shield)     → destroyed on contact
+  //   - demo NPC (no HP model) → bump + bounce only
+  // The push runs every frame, so a hull can never sink into a rock.
   {
     const impacts = findShipAsteroidHits({
       ships: shipTargets,
@@ -975,25 +1048,25 @@ function processCollisions(dt) {
       const s = shipTargets[shipIndex];
       const a = asteroids[asteroidIndex];
       if (!s || !a) continue;
+      const kind = shipKinds.get(s);
+      if (kind === 'demo') {
+        resolveShipAsteroidImpact(s, a); // bump only, no HP
+        continue;
+      }
+      if (kind !== 'player' && kind !== 'pirate') continue;
       const impact = resolveShipAsteroidImpact(s, a);
       if (!impact) continue;
-      const kind = shipKinds.get(s);
-      if (kind === 'demo') continue; // attract-mode NPC: bump only, no HP
-      if (!canTakeImpact(s)) continue;
-      const damage = impactDamage(impact.closingSpeed);
-      if (damage <= 0) continue;
       if (kind === 'player') {
         if (state !== State.PLAYING) continue;
-        startImpactCooldown(s);
-        particles.emitExplosion(s.position, 1.6);
-        if (!s.isShielded()) applyPlayerDamage(damage);
+        if (s.isShielded()) continue; // shield: bounce only, no damage
+        particles.emitExplosion(s.position, 2.4);
+        shipKinds.set(s, 'dead');
+        destroyPlayerShip();
       } else if (kind === 'pirate') {
-        if (impact.closingSpeed < RAM_DAMAGE_MIN_SPEED) continue;
         const ai = shipPirateAi.get(s);
-        if (!ai) continue;
-        startImpactCooldown(s);
-        particles.emitExplosion(s.position, 1.4);
-        damagePirate(ai);
+        shipKinds.set(s, 'dead');
+        shipPirateAi.delete(s);
+        if (ai) killPirate(ai);
       }
     }
   }
@@ -1013,6 +1086,7 @@ function processCollisions(dt) {
       const kindA = shipKinds.get(a);
       const kindB = shipKinds.get(b);
       if (kindA === 'demo' || kindB === 'demo') continue;
+      if (kindA === 'dead' || kindB === 'dead') continue;
       const playerShip = kindA === 'player' ? a : (kindB === 'player' ? b : null);
       if (!playerShip) continue; // pirate ↔ pirate: bump only
       if (contact.closingSpeed < RAM_DAMAGE_MIN_SPEED) continue;
@@ -1579,6 +1653,8 @@ function tick(dt) {
 
   // ---- Asteroid streaming (delegated to the field module) ----------
   field.update(ship.position, dt, camera);
+  // v0.91.0 — station animation: habitat ring spin + light chase/beacons.
+  station.update(dt);
   // AI is self-gating — calls update() every frame; the AI pauses
   // itself when disabled (outside DEMO). See onEnter/onExit above.
   demoAi.update(dt);
@@ -1595,7 +1671,15 @@ function tick(dt) {
   // src/systems/powerup-system.js.
   powerupSystem.update(dt, field.getEntities());
 
+  // v0.80.0 — collision cost per frame. Two `performance.now()` calls
+  // are free next to the pass they measure (sub-µs resolution).
+  const collisionT0 = performance.now();
   processCollisions(dt);
+  perfSnapshot.collisionMs = performance.now() - collisionT0;
+  perfSnapshot.collisionMsAvg += (perfSnapshot.collisionMs - perfSnapshot.collisionMsAvg) * 0.05;
+  if (perfSnapshot.collisionMs > perfSnapshot.collisionMsMax) {
+    perfSnapshot.collisionMsMax = perfSnapshot.collisionMs;
+  }
   particles.update(dt);
 
   updateCamera(dt);
@@ -1785,9 +1869,25 @@ function tick(dt) {
   if (aiDebugOverlay) aiDebugOverlay.update();
 }
 
+// Boot splash (see index.html / styles.css). Called after the FIRST rendered
+// frame so the fade reveals a live scene, never a black canvas.
+function hideLoadingScreen() {
+  const el = document.getElementById('loading-screen');
+  if (!el) return;
+  el.classList.add('loading-screen--hidden');
+  el.setAttribute('aria-hidden', 'true');
+  window.setTimeout(() => el.remove(), 800);
+}
+
+let loadingScreenHidden = false;
+
 function loop() {
   const dt = Math.min(clock.getDelta(), 1 / 30); // clamp to avoid huge jumps
   tick(dt);
+  if (!loadingScreenHidden) {
+    loadingScreenHidden = true;
+    hideLoadingScreen();
+  }
   requestAnimationFrame(loop);
 }
 

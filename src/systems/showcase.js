@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { createAsteroidFromSpec, applyRealisticTextures } from '../entities/asteroid.js';
-import { createShip } from '../entities/ship.js';
+import { createShip, loadShipModel } from '../entities/ship.js';
 import { createPowerUp } from '../entities/powerup.js';
 import { SHAPE_TYPES } from '../world/chunk-constants.js';
 import { SUN_DIRECTION } from '../scene/lighting-constants.js';
+import { loadStationModel } from '../entities/station.js';
 
 // ---------------------------------------------------------------------------
 // v0.72.0 — Object-Viewer Showcase mode.
@@ -57,6 +58,34 @@ const ASTEROID_SHAPE_ORDER = [
 ];
 
 const POWERUP_TYPE_ORDER = ['shield', 'speed', 'energy', 'credits', 'hull', 'weapon'];
+
+// v0.90.0 — ship entries. Each loads the SAME GLB the game uses (player:
+// skyfighter.glb, enemies: the two recoloured pirate variants built by
+// scripts/blender/build_pirate_ships.py). Before this, the viewer showed
+// the procedural placeholder ship instead of the real asset.
+const SHIP_ENTRIES = [
+  {
+    id: 'player',
+    label: 'Player Ship · Skyfighter',
+    url: '/models/skyfighter.glb',
+    dist: 12,
+    height: 3.2,
+  },
+  {
+    id: 'pirate-raider',
+    label: 'Pirate Ship · Crimson Raider',
+    url: '/models/pirate-raider.glb',
+    dist: 12,
+    height: 3.2,
+  },
+  {
+    id: 'pirate-vulture',
+    label: 'Pirate Ship · Violet Marauder',
+    url: '/models/pirate-vulture.glb',
+    dist: 12,
+    height: 3.2,
+  },
+];
 
 // ---------------------------------------------------------------------------
 // v0.73.2 — Blender-baked asteroid GLBs (branch
@@ -385,6 +414,7 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
   // selection) so switching objects is cheap and disposal is clean.
   const buildAsteroidEntry = (shapeIndex) => ({
     kind: 'asteroid',
+    category: 'Asteroids',
     label: () => {
       const shape = ASTEROID_SHAPE_ORDER[shapeIndex];
       return `Asteroid · ${SHAPE_LABELS[shape]} · Texture ${textureIndex}/5`;
@@ -420,46 +450,42 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     },
   });
 
-  const buildShipEntry = (kind) => {
-    const label = kind === 'player' ? 'Player Ship · Skyfighter' : 'Pirate Ship · Hazard';
-    return {
-      kind,
-      label: () => label,
-      build: () => {
-        const ship = createShip({ scene, position: { x: 0, y: 0, z: 0 } });
-        ship.mesh.userData.showcaseEntry = true;
-        if (kind === 'pirate') {
-          // Red hull + hazard stripes (canvas-based; browser only).
-          try {
-            // Inline minimal pirate tint (mirrors main.js tintShipAs).
-            ship.mesh.traverse((obj) => {
-              if (obj.isMesh && obj.material) {
-                obj.material.color.setHex(0xff3333);
-                if (obj.material.emissive) obj.material.emissive.setHex(0xff3333);
-              }
-            });
-          } catch { /* non-browser: keep default materials */ }
-        }
-        return {
-          root: ship.mesh,
-          dist: 12,
-          height: 3.5,
-          update: (dt) => {
-            ship.mesh.rotation.y += dt * 0.6; // slow turntable
-          },
-          dispose: () => {
-            scene.remove(ship.mesh);
-            ship.dispose();
-          },
-        };
-      },
-    };
-  };
+  const buildShipEntry = (shipEntry) => ({
+    kind: 'ship',
+    category: 'Ships',
+    label: () => shipEntry.label,
+    build: () => {
+      const ship = createShip({ scene, position: { x: 0, y: 0, z: 0 } });
+      ship.mesh.userData.showcaseEntry = true;
+      // Browser only: swap the procedural placeholder for the real GLB
+      // (same loader + orientation the game uses). Node tests skip the
+      // fetch and stay on the procedural ship.
+      if (shipEntry.url && typeof document !== 'undefined') {
+        loadShipModel(ship, shipEntry.url, { modelRotationY: -Math.PI / 2 }).then((result) => {
+          if (!result.success) return;
+          ship.mesh.traverse((obj) => { obj.userData.showcaseEntry = true; });
+        }).catch(() => {});
+      }
+      return {
+        root: ship.mesh,
+        dist: shipEntry.dist,
+        height: shipEntry.height,
+        update: (dt) => {
+          ship.mesh.rotation.y += dt * 0.6; // slow turntable
+        },
+        dispose: () => {
+          scene.remove(ship.mesh);
+          ship.dispose();
+        },
+      };
+    },
+  });
 
   const buildPowerupEntry = (type) => {
     const label = `Power-up · ${type.toUpperCase()}`;
     return {
       kind: 'powerup',
+      category: 'Power-ups',
       label: () => label,
       build: () => {
         const spec = { type, position: { x: 0, y: 0, z: 0 }, lifetime: Infinity };
@@ -504,6 +530,7 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
   // geometry/material disposal of the shared cache).
   const buildBlenderAsteroidEntry = ({ url, label, dist, texSet }) => ({
     kind: 'blender',
+    category: 'Baked Asteroids',
     label: () => label,
     build: () => {
       const wrapper = new THREE.Group();
@@ -536,18 +563,87 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     },
   });
 
-  // Catalogue order: 5 asteroid shapes (× current texture), 6
-  // Blender-baked archetypes, player ship, pirate ship, 6 power-ups.
+  // v0.91.0 — space station 'Kestrel Deep' (hangar bay + habitat ring).
+  // The GLB is ~1270 u long, so the wrapper scales it to 8.5 % and the
+  // model is shifted so its hull centre sits on the turntable origin.
+  const buildStationEntry = () => ({
+    kind: 'station',
+    category: 'Station',
+    label: () => 'Station · Kestrel Deep (hangar + habitat ring)',
+    build: () => {
+      const wrapper = new THREE.Group();
+      wrapper.userData.showcaseEntry = true;
+      wrapper.scale.setScalar(0.085);
+      scene.add(wrapper);
+      let disposed = false;
+      loadStationModel().then((root) => {
+        if (!root || disposed) return;
+        root.traverse((o) => { o.userData.showcaseEntry = true; });
+        root.position.set(0, 36, 607); // centre the hull on the wrapper origin
+        wrapper.add(root);
+      }).catch((err) => {
+        // eslint-disable-next-line no-console
+        console.warn('[showcase] station GLB load failed:', err && err.message ? err.message : err);
+      });
+      return {
+        root: wrapper,
+        dist: 82,
+        height: 24,
+        update: (dt) => { wrapper.rotation.y += dt * 0.12; },
+        dispose: () => {
+          disposed = true;
+          scene.remove(wrapper);
+          wrapper.clear();
+        },
+      };
+    },
+  });
+
+  // Catalogue order (grouped for the asset-viewer list): 3 ships, 8
+  // procedural asteroid shapes (× current texture set), 6 Blender-baked
+  // asteroids, 6 power-ups, then the station (appended so the existing
+  // entry indices stay stable).
   const catalogue = [
+    ...SHIP_ENTRIES.map(buildShipEntry),
     ...ASTEROID_SHAPE_ORDER.map((_, i) => buildAsteroidEntry(i)),
     ...BLENDER_ASTEROID_ENTRIES.map(buildBlenderAsteroidEntry),
-    buildShipEntry('player'),
-    buildShipEntry('pirate'),
     ...POWERUP_TYPE_ORDER.map((t) => buildPowerupEntry(t)),
+    buildStationEntry(),
   ];
   const getCount = () => catalogue.length;
 
-  // ---- DOM overlay -------------------------------------------------------
+  // ---- DOM overlay + asset list -----------------------------------------
+  function buildSidebarHtml() {
+    const categories = [];
+    const byCategory = new Map();
+    catalogue.forEach((entry, i) => {
+      const cat = entry.category || 'Assets';
+      if (!byCategory.has(cat)) {
+        byCategory.set(cat, []);
+        categories.push(cat);
+      }
+      byCategory.get(cat).push({ entry, i });
+    });
+    let html = `<div class="asset-viewer__title">ASSET VIEWER</div>`;
+    for (const cat of categories) {
+      html += `<div class="asset-viewer__category">${cat}</div>`;
+      for (const { entry, i } of byCategory.get(cat)) {
+        const active = i === index;
+        const cls = active ? 'asset-viewer__item asset-viewer__item--active' : 'asset-viewer__item';
+        const currentAttr = active ? ' aria-current="true"' : '';
+        html += `<button type="button" class="${cls}" data-asset-index="${i}"${currentAttr}>${entry.label()}</button>`;
+      }
+    }
+    return html;
+  }
+
+  function renderSidebar() {
+    if (!sidebar) return;
+    const prevScroll = typeof sidebar.scrollTop === 'number' ? sidebar.scrollTop : 0;
+    sidebar.innerHTML = buildSidebarHtml();
+    sidebar.scrollTop = prevScroll;
+  }
+
   function ensureOverlay() {
     if (overlay) return;
     if (typeof document === 'undefined') return; // Node/test env: no DOM
@@ -558,19 +654,46 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     overlay.innerHTML =
       `<div class="showcase-overlay__label"></div>` +
       `<div class="showcase-overlay__nav">` +
-      `<span>←/→ object</span><span>↑/↓ texture</span>` +
-      `<span>drag orbit</span><span>wheel zoom</span><span>F1 exit</span>` +
+      `<span>←/→ asset</span><span>↑/↓ texture</span>` +
+      `<span>drag orbit</span><span>wheel zoom</span><span>click list</span><span>F1 exit</span>` +
       `</div>`;
     host.appendChild(overlay);
+
+    sidebar = document.createElement('aside');
+    sidebar.className = 'asset-viewer';
+    sidebar.innerHTML = buildSidebarHtml();
+    if (typeof sidebar.addEventListener === 'function') {
+      sidebar.addEventListener('click', (e) => {
+        let el = e && e.target;
+        while (el && el !== sidebar) {
+          if (typeof el.getAttribute === 'function') {
+            const idxAttr = el.getAttribute('data-asset-index');
+            if (idxAttr != null) {
+              const next = Number(idxAttr);
+              if (Number.isInteger(next) && next >= 0 && next < getCount()) {
+                index = next;
+                select();
+              }
+              return;
+            }
+          }
+          el = el.parentNode;
+        }
+      });
+    }
+    host.appendChild(sidebar);
   }
   let overlay = null;
+  let sidebar = null;
 
   function updateOverlay() {
-    if (!overlay) return;
-    const labelEl = overlay.querySelector('.showcase-overlay__label');
-    if (labelEl && current) {
-      labelEl.textContent = `${current.label}  (${index + 1}/${getCount()})`;
+    if (overlay) {
+      const labelEl = overlay.querySelector('.showcase-overlay__label');
+      if (labelEl && current) {
+        labelEl.textContent = `${current.label}  (${index + 1}/${getCount()})`;
+      }
     }
+    renderSidebar();
   }
 
   // ---- Isolation ---------------------------------------------------------
@@ -704,6 +827,7 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     hideGameObjects();
     ensureOverlay();
     if (overlay) overlay.style.display = 'block';
+    if (sidebar) sidebar.style.display = 'flex';
     if (typeof document !== 'undefined' && document.body) document.body.classList.add('showcase-active');
     if (typeof window !== 'undefined') window.addEventListener('keydown', onKeyDown);
     attachOrbitControls();
@@ -718,6 +842,7 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     disposeCurrent();
     restoreGameObjects();
     if (overlay) overlay.style.display = 'none';
+    if (sidebar) sidebar.style.display = 'none';
     if (typeof document !== 'undefined' && document.body) document.body.classList.remove('showcase-active');
     if (typeof window !== 'undefined') window.removeEventListener('keydown', onKeyDown);
     detachOrbitControls();
@@ -757,6 +882,13 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     texPrev: () => { if (active && catalogue[index].kind === 'asteroid') { textureIndex = ((textureIndex - 2 + 5) % 5) + 1; select(); } },
     getIndex: () => index,
     getCount,
+    // v0.90.0 — asset-viewer list metadata (used by the sidebar + tests).
+    getEntries: () => catalogue.map((e, i) => ({
+      index: i,
+      label: e.label(),
+      kind: e.kind,
+      category: e.category || 'Assets',
+    })),
     getLabel: () => (current ? current.label : null),
     setIndex: (i) => { if (active) { index = ((i % getCount()) + getCount()) % getCount(); select(); } },
     // v0.72.3 — orbit introspection for automation (screenshot loop

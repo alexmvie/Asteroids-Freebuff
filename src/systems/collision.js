@@ -616,10 +616,18 @@ export function findBulletShipHits({
 export const SHIP_SHIP_RESTITUTION = 0.6;
 /** Restitution of a ship ↔ asteroid contact. Rock is not springy. */
 export const SHIP_ASTEROID_RESTITUTION = 0.35;
-/** Hull damage per unit of impact speed (u/s). */
-export const IMPACT_DAMAGE_PER_SPEED = 0.55;
-export const IMPACT_DAMAGE_MIN = 8;
-export const IMPACT_DAMAGE_MAX = 60;
+/**
+ * Hull damage per unit of impact speed (u/s).
+ *
+ * v0.80.1 — measured before tuning (live, hull 100, regen 5/s): a full
+ * speed ram (terminal cruise 150 u/s) cost 60 damage = 60% of the hull,
+ * and an 80 u/s cruise arrival cost 44. Two rocks ended a run. That felt
+ * too hard, so the curve is now 0.22/u/s with a 30 cap: 150 u/s → 30
+ * (three full-speed rams kill), 80 u/s → 18, a 30 u/s nudge → 7.
+ */
+export const IMPACT_DAMAGE_PER_SPEED = 0.22;
+export const IMPACT_DAMAGE_MIN = 6;
+export const IMPACT_DAMAGE_MAX = 30;
 /** Slowest ram that still counts as a damaging ram (u/s). */
 export const RAM_DAMAGE_MIN_SPEED = 25;
 
@@ -823,14 +831,18 @@ export function findShipAsteroidHits({
 /**
  * Resolve one ship ↔ asteroid contact with real momentum exchange.
  *
- * The hull is pushed out of the rock along the contact normal, and both
- * bodies get a velocity change from a two-body impulse. Mass is `radius³`,
- * so a large asteroid barely moves while a small one is knocked away —
- * exactly the asymmetry a field of rocks should show.
+ * Both bodies move apart along the contact normal, split by mass: the
+ * light hull takes `massRock / totalMass` of the overlap, the rock takes
+ * `massShip / totalMass` (its live position lives on its mesh, exposed by
+ * `getPosition()`). Both bodies also get a velocity change from a
+ * two-body impulse along the normal. Mass is `radius³`, so a large
+ * asteroid barely moves while a small one is knocked away — exactly the
+ * asymmetry a field of rocks should show.
  *
- * The ship keeps its position (no teleport): the separation push and the
- * bounce are what remove the overlap. Only a lethal hit resets the hull,
- * and that decision belongs to the caller.
+ * The hull keeps its position (no teleport): the separation push and the
+ * bounce are what remove the overlap. In the game this response is what a
+ * shielded hull gets (v0.89.0); an unshielded hull is destroyed by the
+ * contact and that decision belongs to the caller.
  *
  * @param {any} ship `position` + `velocity`
  * @param {{ getPosition: () => any, getRadius: () => number, getVelocity?: () => any, setVelocity?: (vx:number, vz:number) => void }} asteroid
@@ -859,12 +871,16 @@ export function resolveShipAsteroidImpact(ship, asteroid, opts = {}) {
   const massRock = ar * ar * ar;
   const totalMass = massShip + massRock;
   const overlap = minDist - dist;
-  // The hull is pushed out of the rock completely. The rock cannot be
-  // moved by position here (it has no setPosition — its place is owned by
-  // the streamed chunk), so the full separation goes to the ship; the rock
-  // picks up VELOCITY from the impulse below and drifts away on its own.
-  sp.x += nx * overlap;
-  sp.z += nz * overlap;
+  // v0.89.0 — mass-weighted separation on BOTH bodies. The rock's position
+  // is its live mesh position (`getPosition()` is the same object its
+  // update() integrates), so the lighter body does most of the moving: a
+  // 3u hull hitting a 30u rock shifts the rock ~0.03 of the overlap.
+  const pushShip = overlap * (massRock / totalMass);
+  const pushRock = overlap * (massShip / totalMass);
+  sp.x += nx * pushShip;
+  sp.z += nz * pushShip;
+  ap.x -= nx * pushRock;
+  ap.z -= nz * pushRock;
 
   const sv = shipVelocityOf(ship);
   const rockVel = typeof asteroid.getVelocity === 'function' ? asteroid.getVelocity() : null;

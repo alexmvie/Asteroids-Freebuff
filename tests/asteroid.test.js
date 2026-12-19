@@ -9,6 +9,56 @@ import {
   placeBoulderCenters,
   boulderContribution,
 } from '../src/entities/asteroid.js';
+import {
+  ASTEROID_FADE_START_DISTANCE,
+  ASTEROID_FADE_END_DISTANCE,
+} from '../src/world/chunk-constants.js';
+
+// v0.87.0 — distance fade: a body that streams in at the bubble edge must
+// start at zero size, so a 100..300u rock cannot be seen to pop.
+test('v0.87.0 — a body fades out over the fade band (no pop at the bubble edge)', () => {
+  const scene = new THREE.Scene();
+  const spec = {
+    id: 'fade-0-0-5-0-0',
+    position: { x: 0, y: 0, z: 0 },
+    radius: 150,
+    size: 3,
+    axis: { x: 0, y: 1, z: 0 },
+    spin: 0.2,
+    velocity: { x: 0, y: 0, z: 0 },
+    seed: 11,
+    shape: 'craggy_rock',
+  };
+  const body = createAsteroidFromSpec({ spec, scene });
+  const base = body.mesh.scale.clone();
+  const camAt = (d) => {
+    const c = new THREE.PerspectiveCamera();
+    c.position.set(d, 0, 0);
+    return c;
+  };
+  const scaleNow = () => body.mesh.scale.x / base.x;
+
+  body.update(0.016, camAt(50));
+  assert.ok(Math.abs(scaleNow() - 1) < 1e-9, 'full size next to the camera');
+
+  body.update(0.016, camAt(ASTEROID_FADE_START_DISTANCE));
+  assert.ok(Math.abs(scaleNow() - 1) < 1e-9, 'still full size at the fade start');
+
+  const mid = (ASTEROID_FADE_START_DISTANCE + ASTEROID_FADE_END_DISTANCE) / 2;
+  body.update(0.016, camAt(mid));
+  assert.ok(Math.abs(scaleNow() - 0.5) < 1e-9, `half size at the band middle, got ${scaleNow()}`);
+
+  body.update(0.016, camAt(ASTEROID_FADE_END_DISTANCE));
+  assert.equal(scaleNow(), 0, 'zero size at the bubble edge');
+
+  // Coming back in restores the base scale exactly (non-uniform scales
+  // from the baked models must survive the fade).
+  body.update(0.016, camAt(50));
+  assert.ok(Math.abs(body.mesh.scale.x - base.x) < 1e-9, 'fade restores the base scale');
+  assert.ok(Math.abs(body.mesh.scale.y - base.y) < 1e-9, 'fade keeps the non-uniform base scale');
+
+  body.dispose();
+});
 
 // Helper to construct a mock spec
 function createMockSpec(seed, size = 0, radius = 10) {

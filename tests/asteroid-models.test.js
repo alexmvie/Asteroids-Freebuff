@@ -157,6 +157,24 @@ test('pickAsteroidVariant: stable per seed, jitter bounded', () => {
   assert.ok(a.jitter.tilt instanceof THREE.Quaternion);
 });
 
+test('v0.89.0: model scale never exceeds spec.radius (edge shots reach the rim)', () => {
+  const lib = makeFakeLibrary();
+  for (let seed = 0; seed < 400; seed++) {
+    const spec = { seed, radius: 10 };
+    const picked = pickAsteroidVariant(lib, spec);
+    const axes = [picked.jitter.sx, picked.jitter.sy, picked.jitter.sz];
+    assert.ok(
+      Math.abs(Math.max(...axes) - 1) < 1e-9,
+      `seed ${seed}: longest axis must be 1, got ${Math.max(...axes)}`,
+    );
+    for (const s of axes) assert.ok(s > 0 && s <= 1 + 1e-9, `seed ${seed}: axis ${s} > 1`);
+    const group = buildAsteroidFromLibrary({ lib, spec });
+    assert.ok(group.scale.x <= spec.radius + 1e-9);
+    assert.ok(group.scale.y <= spec.radius + 1e-9);
+    assert.ok(group.scale.z <= spec.radius + 1e-9);
+  }
+});
+
 test('pickAsteroidVariant: honours spec.shape when the library has it', () => {
   const fakeVariant = () => ({
     lods: [new THREE.BufferGeometry(), new THREE.BufferGeometry(), new THREE.BufferGeometry()],

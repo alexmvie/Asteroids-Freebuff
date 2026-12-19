@@ -105,9 +105,13 @@
   --z-overlay:                  11;
   --z-debug:                    12;
   --z-uv-viewer:                13;
+  --z-menubar:                  14;
   --z-edit-screen:              20;
+  --z-loading:                  30;
 
   /* ---- Layout --------------------------------------------------------- */
+  --menubar-height:             34px;
+  --asset-viewer-width:         240px;
   --debug-hud-min-width:        180px;
   --uv-viewer-width:            520px;
   --uv-viewer-height:           460px;
@@ -161,7 +165,8 @@ canvas {
 
 .hud {
   position: fixed;
-  top: 0;
+  /* v0.90.0 — sit below the fixed top menu bar. */
+  top: var(--menubar-height);
   left: 0;
   right: 0;
   padding: var(--space-4) var(--space-5);
@@ -255,7 +260,7 @@ canvas {
    ============================================================================ */
 .hud__buffs {
   position: fixed;
-  top: 64px;
+  top: calc(var(--menubar-height) + 64px);
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -411,6 +416,72 @@ canvas {
 
 .hud-message--hidden {
   display: none;
+}
+
+/* ============================================================================
+   Block: loading-screen  (boot splash)
+   ----------------------------------------------------------------------------
+   Full-viewport image splash shown from the first paint, before the JS
+   bundle has parsed. src/main.js adds `.loading-screen--hidden` after the
+   first rendered frame; the opacity transition fades it out, then the
+   element is removed from the DOM. Sits above every other layer.
+   ============================================================================ */
+
+.loading-screen {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-loading);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--space-3);
+  padding-bottom: 8vh;
+  background-color: var(--color-bg);
+  background-image:
+    linear-gradient(to top, rgba(5, 6, 12, 0.85) 0%, rgba(5, 6, 12, 0.25) 45%, rgba(5, 6, 12, 0.1) 100%),
+    url('/loading/asteroids-80s-4k.webp');
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+  opacity: 1;
+  transition: opacity 0.6s ease;
+}
+
+.loading-screen--hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.loading-screen__title {
+  font-family: var(--font-family);
+  font-size: clamp(24px, 4vw, 54px);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: var(--letter-spacing-widest);
+  text-transform: uppercase;
+  text-align: center;
+  color: var(--color-primary);
+  text-shadow: 0 0 var(--space-4) var(--color-primary-glow), 0 var(--space-half) var(--space-2) rgba(0, 0, 0, 0.8);
+}
+
+.loading-screen__status {
+  font-family: var(--font-family);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: var(--letter-spacing-wider);
+  text-transform: uppercase;
+  color: var(--color-fg);
+  text-shadow: 0 var(--space-quarter) var(--space-2) rgba(0, 0, 0, 0.9);
+  animation: loading-screen-pulse 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes loading-screen-pulse {
+  from { opacity: 0.45; }
+  to   { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loading-screen__status { animation: none; }
 }
 
 /* ============================================================================
@@ -2060,10 +2131,10 @@ canvas {
      top:0..~59px) so the column toggle no longer overlaps the score.
      The buffs rail also starts at 64px, so both sit on the same
      horizontal line and never collide with the top bar. */
-  top: 64px;
+  top: calc(var(--menubar-height) + 64px);
   left: var(--space-3);
   width: 220px;
-  max-height: calc(100vh - 64px - var(--space-3));
+  max-height: calc(100vh - var(--menubar-height) - 64px - var(--space-3));
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
@@ -2200,10 +2271,10 @@ canvas {
      top:0..~59px on the right) so the column toggle no longer
      overlaps it. Same 64px line as the buffs rail + the debug
      column on the left. */
-  top: 64px;
+  top: calc(var(--menubar-height) + 64px);
   right: var(--space-3);
   width: 340px;
-  max-height: calc(100vh - 64px - var(--space-3));
+  max-height: calc(100vh - var(--menubar-height) - 64px - var(--space-3));
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
@@ -2707,62 +2778,176 @@ canvas {
 }
 
 /* ============================================================================
-   Block: view-toggle (v0.72.3 — game ↔ object-viewer switch)
+   Block: menu-bar (v0.90.0 — top game menu)
    ----------------------------------------------------------------------------
-   The visible button that toggles between the game (DEMO/PLAYING) and
-   the object-viewer showcase — same action as the F1 key. Sits in the
-   bottom-left corner (the only corner not claimed by the HUD top bar,
-   the debug/tuners columns, the bottom-center messages or the bottom-
-   right version chip). The label + pressed state flip while the
-   showcase is active (driven by main.js from the showcase:active /
-   showcase:inactive events).
+   Fixed strip at the very top. Hosts the game title and the two menu
+   entries: the debug overlay toggle (default OFF) and the game ↔ asset
+   viewer switch. Everything below (HUD top bar, debug/tuners columns,
+   buffs rail) is offset by --menubar-height.
    ============================================================================ */
-.view-toggle {
+
+.menu-bar {
   position: fixed;
-  bottom: var(--space-3);
-  left: var(--space-3);
-  z-index: var(--z-hud);
-  display: inline-flex;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--menubar-height);
+  z-index: var(--z-menubar);
+  display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-1) var(--space-3);
-  background: var(--color-bg-debug);
-  border: var(--border-width) solid var(--color-primary-soft);
-  border-radius: var(--radius-md);
-  color: var(--color-primary);
+  padding: 0 var(--space-3);
+  background: var(--color-bg-panel);
+  border-bottom: var(--border-width) solid var(--color-primary-base);
   font-family: var(--font-family);
-  font-size: var(--font-size-xs);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.menu-bar__title {
+  margin-right: var(--space-3);
+  color: var(--color-primary);
+  font-size: var(--font-size-sm);
   font-weight: var(--font-weight-bold);
   letter-spacing: var(--letter-spacing-wider);
   text-transform: uppercase;
   white-space: nowrap;
+}
+
+.menu-bar__button {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-1) var(--space-3);
+  background: var(--color-bg-tint-primary-faint);
+  border: var(--border-width) solid var(--color-primary-soft);
+  border-radius: var(--radius-md);
+  color: var(--color-primary);
+  font-family: inherit;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: var(--letter-spacing-wide);
+  text-transform: uppercase;
+  white-space: nowrap;
   cursor: pointer;
-  backdrop-filter: blur(4px);
   transition:
     background var(--transition-base),
     border-color var(--transition-base),
-    color var(--transition-base),
-    box-shadow var(--transition-base);
+    color var(--transition-base);
 }
-.view-toggle:hover {
-  background: var(--color-bg-tint-primary-soft);
-  border-color: var(--color-primary-base);
+.menu-bar__button:hover {
+  background: var(--color-bg-tint-primary-base);
+  border-color: var(--color-primary-bright);
   color: var(--color-fg);
 }
-.view-toggle:active {
+.menu-bar__button:active {
   transform: translateY(1px);
 }
-/* Active state: the object viewer is showing — the button reads as the
-   way back ("EXIT OBJECT VIEW") and glows to be findable. */
-.view-toggle--active {
+.menu-bar__button--active {
   background: var(--color-bg-tint-primary-bold);
   border-color: var(--color-primary-bright);
   color: var(--color-fg-on-primary);
-  box-shadow: 0 0 var(--space-3) var(--color-primary-glow);
 }
-.view-toggle--active:hover {
+.menu-bar__button--active:hover {
   background: var(--color-bg-tint-primary-bright);
   color: var(--color-fg-on-primary);
+}
+
+/* Debug overlay visibility (v0.90.0). Both developer columns are hidden
+   by default; the menu-bar toggle adds body.debug-overlay-on. In the
+   asset viewer the right column stays visible for the shading panel, while
+   the left debug column hides so it never covers the asset list. */
+.debug-column {
+  display: none;
+}
+.ai-tuners-column {
+  display: none;
+}
+body.debug-overlay-on .debug-column {
+  display: flex;
+}
+body.debug-overlay-on .ai-tuners-column,
+body.showcase-active .ai-tuners-column {
+  display: flex;
+}
+body.showcase-active .debug-column {
+  display: none;
+}
+
+/* ============================================================================
+   Block: asset-viewer (v0.90.0 — clickable asset list in the asset viewer)
+   ----------------------------------------------------------------------------
+   Left-side panel listing every catalogue entry grouped by category.
+   Clicking a row selects that asset (keyboard ←/→ still works). The list
+   is rendered by src/systems/showcase.js; only shown while active.
+   ============================================================================ */
+.asset-viewer {
+  position: fixed;
+  top: calc(var(--menubar-height) + var(--space-3));
+  left: var(--space-3);
+  width: var(--asset-viewer-width);
+  max-height: calc(100vh - var(--menubar-height) - var(--space-5));
+  display: none;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  overflow-y: auto;
+  background: var(--color-bg-panel);
+  border: var(--border-width) solid var(--color-primary-base);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-panel);
+  z-index: var(--z-debug);
+  font-family: var(--font-family);
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-primary-soft) transparent;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.asset-viewer__title {
+  color: var(--color-primary);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: var(--letter-spacing-wider);
+  text-transform: uppercase;
+  padding-bottom: var(--space-1);
+  border-bottom: var(--border-width) solid var(--color-primary-soft);
+}
+.asset-viewer__category {
+  margin-top: var(--space-2);
+  color: var(--color-fg-dim);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: var(--letter-spacing-wider);
+  text-transform: uppercase;
+}
+.asset-viewer__item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: var(--space-1) var(--space-2);
+  background: var(--color-bg-tint-primary-faint);
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--color-fg);
+  font-family: inherit;
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-tight);
+  letter-spacing: var(--letter-spacing-tight);
+  cursor: pointer;
+  transition:
+    background var(--transition-base),
+    border-color var(--transition-base),
+    color var(--transition-base);
+}
+.asset-viewer__item:hover {
+  background: var(--color-bg-tint-primary-base);
+  border-color: var(--color-primary-base);
+}
+.asset-viewer__item--active,
+.asset-viewer__item--active:hover {
+  background: var(--color-bg-tint-primary-bold);
+  border-color: var(--color-primary-bright);
+  color: var(--color-fg-on-primary);
+  font-weight: var(--font-weight-bold);
 }
 
 /* ---------------------------------------------------------------------------
@@ -2770,8 +2955,8 @@ canvas {
    While the object viewer is active, the game's DOM overlays that would
    collide with the showcase label (bottom center) and are meaningless in
    the viewer (score / energy / buffs / state message) are hidden. The
-   debug + tuners columns and the version chip stay (dev tools / build
-   info are useful in both modes).
+   shading column and the version chip stay (dev tools / build info are
+   useful in both modes).
    ------------------------------------------------------------------------- */
 body.showcase-active .hud,
 body.showcase-active .hud__buffs,

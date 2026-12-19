@@ -108,6 +108,32 @@ ls artifacts/blender
 #    asteroid-42-roughness.png, asteroid-42-ao.png
 ```
 
+## Space-cover reconstruction (`build_space_cover.py`)
+
+A second, independent pipeline in this folder: a 3D reconstruction of the
+classic painted space-battle cover (twin-engine interceptor, blue capital
+ship, red giant, ring gate, planet, station, rocks, laser beams).
+
+- **Approach**: headless Blender + `bpy`/`bmesh` only. `blender-mcp` was
+  evaluated and rejected for this environment (it needs a GUI Blender, the
+  add-on socket and an MCP client). The agent-skill loop (spec → blockout →
+  detail → materials → measured views) is what the script follows.
+- **Reusable kit**: `lib/hardsurface.py` (bmesh boxes, lofts, slabs, cylinders,
+  tori, spheres, bevels, box UVs, joins, parent groups, beams) and
+  `lib/textures.py` (procedural hull panels, rock, planet, equirect nebula,
+  radial glow).
+- **Run**:
+  ```bash
+  blender --background --python scripts/blender/build_space_cover.py
+  # fast iteration: add `-- --quick`; skip renders: `-- --no-render`
+  ```
+- **Outputs**: `artifacts/space-cover/*.png` (cover + fighter + cruiser + wide
+  views) and `public/models/space-cover-{fighter,cruiser,scene}.glb`.
+- **Viewer**: `space-battle.html` + `src/space-battle-viewer.js` (three.js,
+  OrbitControls, UnrealBloom). Start Vite and open `/space-battle.html`.
+- **Gotcha**: set `image.colorspace_settings.name` BEFORE writing
+  `image.pixels`; doing it after silently zeroes the whole generated texture.
+
 ## Next steps
 
 1. **Done (v0.73.2)** — `asteroid-42.glb` is wired into the showcase (lazy
