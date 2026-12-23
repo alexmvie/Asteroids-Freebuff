@@ -24,6 +24,10 @@ import {
   findAsteroidPowerupIndex,
   resolveAsteroidPowerupCollision,
   findBulletShipHits,
+  findShipAsteroidHits,
+  cameraWedgeHitsSphere,
+  cameraWedgeIntersectsMesh,
+  rayIntersectsTriangle,
 } from '../src/systems/collision.js';
 import { createSpatialHash } from '../src/systems/spatial-hash.js';
 
@@ -258,6 +262,85 @@ test('findBulletHits: missing args → empty list, no throw', () => {
   assert.deepEqual(findBulletHits({}), []);
   assert.deepEqual(findBulletHits({ asteroids: [] }), []);
   assert.deepEqual(findBulletHits({ bullets: fakeBulletPool([]) }), []);
+});
+
+// ---- v0.93.0 — screen-accurate camera wedge + mesh narrow-phase ---------
+
+test('cameraWedgeHitsSphere: a rim point outside the play-plane sphere still hits its silhouette', () => {
+  // Sphere r=10 at the origin, camera at (0,7,30). A bullet at (10.5,0,0)
+  // is outside the sphere's cross-section in the y=0 plane but its camera
+  // ray passes through the sphere above the plane (perspective rim).
+  assert.equal(cameraWedgeHitsSphere(0, 7, 30, 10.5, 0, 0, 10.5, 0, 0, 0, 0, 0, 10), true);
+  // Far outside the projected silhouette → false.
+  assert.equal(cameraWedgeHitsSphere(0, 7, 30, 40, 0, 0, 40, 0, 0, 0, 0, 0, 10), false);
+});
+
+test('cameraWedgeIntersectsMesh: triangle crossing the camera wedge is a hit, far triangle is not', () => {
+  // Camera (0,7,30), bullet segment (-1,0,0)→(1,0,0). The camera plane is
+  // z = (60/14)·y. The triangle straddles that plane and its intersection
+  // segment contains the origin, which lies inside the wedge.
+  const tris = new Float32Array([
+    0, 0, 1,   0, 0, -1,   0, 1, 60 / 14,
+  ]);
+  assert.equal(cameraWedgeIntersectsMesh(0, 7, 30, -1, 0, 0, 1, 0, 0, tris, 1), true);
+  // Same triangle moved far behind the camera plane's z=... still in front,
+  // but laterally outside the wedge (x = 50).
+  const outside = new Float32Array([
+    50, 0, 1,   50, 0, -1,   50, 1, 60 / 14,
+  ]);
+  assert.equal(cameraWedgeIntersectsMesh(0, 7, 30, -1, 0, 0, 1, 0, 0, outside, 1), false);
+  // Triangle entirely on one side of the camera plane → no crossing.
+  const oneSide = new Float32Array([
+    0, 0, 20,   0, 1, 20,   1, 0, 20,
+  ]);
+  assert.equal(cameraWedgeIntersectsMesh(0, 7, 30, -1, 0, 0, 1, 0, 0, oneSide, 1), false);
+});
+
+test('rayIntersectsTriangle: hits a triangle in front, misses behind and beside', () => {
+  // Ray from (0, 0, 10) toward -z hits the triangle in the z=0 plane.
+  assert.equal(rayIntersectsTriangle(0, 0, 10, 0, 0, -1, -1, -1, 0, 1, -1, 0, 0, 1, 0), true);
+  // Reverse direction → the triangle is behind the ray origin.
+  assert.equal(rayIntersectsTriangle(0, 0, 10, 0, 0, 1, -1, -1, 0, 1, -1, 0, 0, 1, 0), false);
+  // Offset sideways → miss.
+  assert.equal(rayIntersectsTriangle(5, 0, 10, 0, 0, -1, -1, -1, 0, 1, -1, 0, 0, 1, 0), false);
+});
+
+test('findBulletHits: camera path hits a rim point outside the sphere through the mesh narrow-phase', () => {
+  const calls = [];
+  const a = {
+    getPosition: () => ({ x: 0, y: 0, z: 0 }),
+    getRadius: () => 10,
+    getHitRadius: () => 10,
+    hitTestBulletPath: (...args) => { calls.push(args); return true; },
+  };
+  const bullets = fakeBulletPool([fakeBullet(10.5, 0, 0)]);
+  const hits = findBulletHits({ asteroids: [a], bullets, camera: { position: { x: 0, y: 7, z: 30 } } });
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].asteroidIndex, 0);
+  assert.deepEqual(calls[0], [0, 7, 30, 10.5, 0, 0, 10.5, 0, 0], 'narrow-phase gets camera + swept segment');
+});
+
+test('findBulletHits: camera path does not report a hit when the mesh narrow-phase rejects it', () => {
+  const a = {
+    getPosition: () => ({ x: 0, y: 0, z: 0 }),
+    getRadius: () => 10,
+    getHitRadius: () => 10,
+    hitTestBulletPath: () => false,
+  };
+  const bullets = fakeBulletPool([fakeBullet(10.5, 0, 0)]);
+  assert.deepEqual(
+    findBulletHits({ asteroids: [a], bullets, camera: { position: { x: 0, y: 7, z: 30 } } }),
+    [],
+  );
+});
+
+test('findBulletHits: camera path falls back to the sphere test for entities without the mesh test', () => {
+  const asteroids = [fakeAsteroid(0, 0, 0, 10)];
+  const cam = { position: { x: 0, y: 7, z: 30 } };
+  // Inside the sphere → legacy discrete hit.
+  assert.equal(findBulletHits({ asteroids, bullets: fakeBulletPool([fakeBullet(5, 0, 0)]), camera: cam }).length, 1);
+  // Outside the sphere → legacy miss even though the camera wedge would reach the silhouette.
+  assert.equal(findBulletHits({ asteroids, bullets: fakeBulletPool([fakeBullet(10.5, 0, 0)]), camera: cam }).length, 0);
 });
 
 // ---- findShipHit --------------------------------------------------------
@@ -916,4 +999,69 @@ test('findBulletShipHits: swept-sphere catches fast bullet passing through ship'
   assert.equal(hits.length, 1);
   assert.equal(hits[0].bulletIndex, 0);
   assert.equal(hits[0].shipIndex, 0);
+});
+
+test('findBulletShipHits: a bullet never hits its owner, still hits other ships (v0.94.1)', () => {
+  const owner = fakeShip(0, 0);
+  const other = fakeShip(0, 0);
+  // Bullet fired from the owner's centre: at z=-5 with dt=0.0125 the swept
+  // path starts at the origin (the muzzle) and ends at z=-5.
+  const b = {
+    position: { x: 0, y: 0, z: -5 },
+    velocity: { x: 0, y: 0, z: -400 },
+    owner,
+  };
+  const bullets = { forEachActive(fn) { fn(b, 0); } };
+  const opts = { bullets, ships: [owner, other], dt: 0.0125 };
+  const noHash = findBulletShipHits(opts);
+  assert.equal(noHash.length, 1);
+  assert.equal(noHash[0].shipIndex, 1, 'owner skipped, other ship hit');
+  const hash = createSpatialHash({ cellSize: 8 });
+  hash.rebuild([owner, other]);
+  const withHash = findBulletShipHits({ ...opts, spatialHash: hash });
+  assert.equal(withHash.length, 1);
+  assert.equal(withHash[0].shipIndex, 1, 'hash path skips the owner too');
+  // Only the owner in range → the shot flies on.
+  assert.deepEqual(findBulletShipHits({ ...opts, ships: [owner] }), []);
+});
+
+// ---- v0.96.1 — field-scale hash + direct giant scan ----------------------
+
+test('findAsteroidPairs: directSet path finds small-small, large-large and large-small pairs', () => {
+  const a = fakeAsteroid(0, 0, 0, 10);
+  const b = fakeAsteroid(12, 0, 0, 10);        // overlaps a (field-field)
+  const c = fakeAsteroid(2000, 0, 0, 800);     // giant
+  const d = fakeAsteroid(2500, 0, 0, 800);     // giant, overlaps c (giant-giant)
+  const e = fakeAsteroid(2900, 0, 0, 10);      // small, overlaps d (giant-field)
+  const asteroids = [a, b, c, d, e];
+  const hash = createSpatialHash({ cellSize: 2 * 10 + 6 });
+  hash.rebuild([a, b, e], (x) => asteroids.indexOf(x));
+  const directSet = new Set([c, d]);
+  const pairs = findAsteroidPairs(asteroids, { spatialHash: hash, directSet });
+  assert.deepEqual(pairs.map((p) => `${p.i}-${p.j}`).sort(), ['0-1', '2-3', '3-4']);
+});
+
+test('findShipAsteroidHits: large bodies outside the hash are still hit', () => {
+  const field = fakeAsteroid(0, 0, 0, 10);
+  const giant = fakeAsteroid(2000, 0, 0, 800);
+  const asteroids = [field, giant];
+  const hash = createSpatialHash({ cellSize: 2 * 10 + 6 });
+  hash.rebuild([field], (x) => asteroids.indexOf(x));
+  const ships = [{ position: { x: 2790, y: 0, z: 0 } }]; // 10 u inside the giant sphere
+  const hits = findShipAsteroidHits({
+    ships, asteroids, spatialHash: hash, large: [{ index: 1, entity: giant }],
+  });
+  assert.deepEqual(hits, [{ shipIndex: 0, asteroidIndex: 1 }]);
+});
+
+test('findAsteroidPowerupIndex: large bodies outside the hash are still found', () => {
+  const field = fakeAsteroid(0, 0, 0, 10);
+  const giant = fakeAsteroid(2000, 0, 0, 800);
+  const asteroids = [field, giant];
+  const hash = createSpatialHash({ cellSize: 2 * 10 + 6 });
+  hash.rebuild([field], (x) => asteroids.indexOf(x));
+  const powerup = fakePowerup(2790, 0, 0, 2);
+  assert.equal(findAsteroidPowerupIndex({
+    asteroids, powerup, spatialHash: hash, large: [{ index: 1, entity: giant }],
+  }), 1);
 });

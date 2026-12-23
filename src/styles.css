@@ -2741,7 +2741,7 @@ canvas {
  * ------------------------------------------------------------------------- */
 .showcase-overlay {
   position: fixed;
-  bottom: var(--space-5, 20px);
+  bottom: calc(var(--space-5, 20px) + 14px);
   left: 50%;
   transform: translateX(-50%);
   z-index: var(--z-overlay, 11);
@@ -2754,6 +2754,9 @@ canvas {
   font-family: var(--font-family, ui-monospace, 'SF Mono', monospace);
 }
 .showcase-overlay__label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
   padding: var(--space-2, 8px) var(--space-4, 16px);
   background: rgba(5, 8, 18, 0.82);
   border: 1px solid rgba(72, 219, 251, 0.35);
@@ -2765,12 +2768,33 @@ canvas {
   text-transform: uppercase;
   backdrop-filter: blur(4px);
   box-shadow: 0 0 18px rgba(72, 219, 251, 0.15);
+  /* v0.95.0 — name is selectable + COPY button is clickable (the parent
+     overlay stays pointer-events: none so the canvas keeps drag/wheel). */
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
 }
+.showcase-overlay__name {
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.showcase-overlay__count {
+  color: var(--color-fg-dim, #97a3c4);
+  font-weight: var(--font-weight-normal, 400);
+  letter-spacing: var(--letter-spacing-wide, 0.06em);
+}
+
+/* v0.95.1 — per-row copy icon in the asset list (Unreal-style). */
+
 .showcase-overlay__nav {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: var(--space-3, 12px);
   color: var(--color-fg-dim, #97a3c4);
   font-size: var(--font-size-xs, 11px);
+  line-height: 1.5;
   letter-spacing: var(--letter-spacing-wide, 0.06em);
 }
 .showcase-overlay__nav span {
@@ -2919,9 +2943,16 @@ body.showcase-active .debug-column {
   letter-spacing: var(--letter-spacing-wider);
   text-transform: uppercase;
 }
+.asset-viewer__row {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-1, 4px);
+  width: 100%;
+}
 .asset-viewer__item {
   display: block;
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   text-align: left;
   padding: var(--space-1) var(--space-2);
   background: var(--color-bg-tint-primary-faint);
@@ -2949,6 +2980,42 @@ body.showcase-active .debug-column {
   color: var(--color-fg-on-primary);
   font-weight: var(--font-weight-bold);
 }
+.asset-viewer__copy {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  padding: 0;
+  background: var(--color-bg-tint-primary-faint);
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--color-fg-dim);
+  cursor: pointer;
+  transition:
+    background var(--transition-base),
+    border-color var(--transition-base),
+    color var(--transition-base);
+}
+.asset-viewer__copy:hover {
+  background: var(--color-bg-tint-primary-base);
+  border-color: var(--color-primary-base);
+  color: var(--color-primary);
+}
+.asset-viewer__copy .asset-viewer__copy-check {
+  display: none;
+}
+.asset-viewer__copy--done,
+.asset-viewer__copy--done:hover {
+  border-color: var(--color-primary-bright);
+  color: #7dffa8;
+}
+.asset-viewer__copy--done .asset-viewer__copy-icon {
+  display: none;
+}
+.asset-viewer__copy--done .asset-viewer__copy-check {
+  display: block;
+}
 
 /* ---------------------------------------------------------------------------
    v0.72.3 — Showcase-active game-HUD hiding.
@@ -2961,5 +3028,193 @@ body.showcase-active .debug-column {
 body.showcase-active .hud,
 body.showcase-active .hud__buffs,
 body.showcase-active .hud-message {
+  display: none;
+}
+
+/* ============================================================================
+   v0.96.0 — Star systems: system chip, star map overlay, jump fade.
+   The chip sits bottom-left (version chip is bottom-right, the debug
+   column is the right rail). The map is a modal overlay listing the
+   current system's eight hyperjump neighbours.
+   ============================================================================ */
+.system-bar {
+  position: fixed;
+  left: var(--space-5);
+  bottom: var(--space-4);
+  z-index: var(--z-hud);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px 10px;
+  background: var(--color-bg-debug);
+  border: 1px solid var(--color-primary-base);
+  color: var(--color-fg-dim);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  pointer-events: auto;
+}
+.system-bar__label {
+  color: var(--color-fg-dim);
+}
+.system-bar__name {
+  color: var(--color-primary);
+  font-weight: var(--font-weight-bold);
+}
+.system-bar__type {
+  color: var(--color-fg);
+}
+.system-bar__button {
+  margin-left: var(--space-2);
+  padding: 3px 8px;
+  background: transparent;
+  border: 1px solid var(--color-primary-base);
+  color: var(--color-primary);
+  font: inherit;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition:
+    background var(--transition-base),
+    border-color var(--transition-base);
+}
+.system-bar__button:hover,
+.system-bar__button[aria-pressed="true"] {
+  background: var(--color-bg-tint-primary-base);
+  border-color: var(--color-primary);
+}
+
+.star-map {
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: rgba(3, 5, 10, 0.62);
+  pointer-events: auto;
+}
+.star-map--open {
+  display: flex;
+}
+.star-map__panel {
+  width: min(960px, 92vw);
+  max-height: 86vh;
+  overflow: auto;
+  padding: var(--space-5);
+  background: var(--color-bg-panel);
+  border: 1px solid var(--color-primary-bold);
+  box-shadow: 0 0 40px rgba(72, 219, 251, 0.16);
+  color: var(--color-fg);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+}
+.star-map__header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+.star-map__title {
+  color: var(--color-primary);
+  font-size: 18px;
+  font-weight: var(--font-weight-bold);
+  letter-spacing: 0.2em;
+}
+.star-map__current {
+  flex: 1;
+  color: var(--color-fg-dim);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+}
+.star-map__close {
+  padding: 4px 10px;
+  background: transparent;
+  border: 1px solid var(--color-primary-base);
+  color: var(--color-primary);
+  font: inherit;
+  letter-spacing: 0.12em;
+  cursor: pointer;
+}
+.star-map__close:hover {
+  background: var(--color-bg-tint-primary-base);
+  border-color: var(--color-primary);
+}
+.star-map__hint {
+  margin-bottom: var(--space-3);
+  color: var(--color-fg-dim);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+}
+.star-map__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+}
+.star-map__target {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 12px 14px;
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-primary-base);
+  color: var(--color-fg);
+  font: inherit;
+  letter-spacing: 0.08em;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--transition-base),
+    border-color var(--transition-base);
+}
+.star-map__target:hover {
+  background: var(--color-bg-tint-primary-faint);
+  border-color: var(--color-primary);
+}
+.star-map__target[data-system-type="black_hole"] {
+  border-color: rgba(255, 138, 60, 0.45);
+}
+.star-map__target[data-system-type="magnetar"] {
+  border-color: rgba(191, 233, 255, 0.5);
+}
+.star-map__target-name {
+  color: var(--color-primary);
+  font-size: 15px;
+  font-weight: var(--font-weight-bold);
+  letter-spacing: 0.14em;
+}
+.star-map__target-type {
+  color: var(--color-fg);
+  font-size: 11px;
+}
+.star-map__target-dist {
+  color: var(--color-fg-dim);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+}
+.star-map__target-desc {
+  margin-top: 3px;
+  color: var(--color-fg-dim);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+}
+
+.jump-fade {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: #000;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 260ms ease;
+}
+.jump-fade--on {
+  opacity: 1;
+}
+
+body.showcase-active .system-bar,
+body.showcase-active .star-map {
   display: none;
 }

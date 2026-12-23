@@ -918,6 +918,7 @@ export function createDemoAi({
         origin: ship.position,
         direction: { x: -Math.sin(yaw), y: 0, z: -Math.cos(yaw) },
         asteroids,
+        owner: ship, // v0.94.1 — the bullet must not hit its shooter
       });
     }
   }

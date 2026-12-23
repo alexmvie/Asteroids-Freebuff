@@ -25,55 +25,45 @@ Third-party assets used in this project, with their required attribution.
 
 **License / attribution:** user-generated for this project. No third-party license required; credit to "Nano Banana (Google Gemini)" is appreciated in any downstream distribution.
 
-## Real asteroid shape models — `public/models/asteroids/*.glb`
+## Asteroid library — `public/models/asteroids/*.glb` (v0.97.0: Blender-baked recipe)
 
-**Subject:** the five asteroid bodies the game field is built from (v0.79.0). Every body keeps its **real photographic albedo** (and, at build time, its real normal map).
+**Subject:** the eight asteroid archetypes of the game field. Since v0.97.0
+the library is built with the same Blender-baked recipe as the six
+"Baked Asteroids", sourced from the asteroidized lunar relief/albedo maps in
+`artifacts/moon-data/` (`moon_disp_asteroid.png` LOLA DEM, 4096×2048;
+`moon_color_asteroid.png` lunar albedo, 2048×1024 — NASA LRO LOLA / lunar
+mosaic data, public domain). The earlier v0.79–v0.96 NASA shape-model
+library (Bennu/Itokawa/Eros/Phobos/Vesta/67P/Toutatis/Ceres, 512×256 photo
+albedos and dark clay maps) was removed because its materials read as blurry
+or flat dark grey in the viewer and the game.
 
-| Game shape | Body | Mission / instrument | Public source |
-|---|---|---|---|
-| `spinning_top` | (101955) Bennu | OSIRIS-REx OLA v21 shape model | NASA SVS 5069: `bennu_OLA_v21_PTM_very-high.glb` (geometry, near tier) + science.nasa.gov `Bennu_1_1.glb` (photo albedo) |
-| `rubble_pile` | (25143) Itokawa | Hayabusa shape model | NASA 3D Resources `Itokawa_1_1.glb` |
-| `elongated_potato` | (433) Eros | NEAR Shoemaker shape model | NASA 3D Resources `Eros_1_10.glb` |
-| `craggy_rock` | Phobos | Mars Express / MOLA model | NASA 3D Resources `24878_Phobos_1_1000.glb` |
-| `cratered_potato` | (4) Vesta | Dawn FC HAMO model | NASA 3D Resources `Vesta_1_100.glb` |
-| `comet_nucleus` | 67P/Churyumov-Gerasimenko | Rosetta SPC shape model (SHAP2, 1 M plates) | PDS/PSA Rosetta SHAPE archive via SBN `cg_mspcd_shap2_001m_cart.obj` |
-| `contact_binary` | (4179) Toutatis | Goldstone radar model (Hudson et al. 2003, 39 996 facets) | PDS SBN radar shape models `4179toutatis2.tab.obj` |
-| `dwarf_planet` | (1) Ceres | Dawn SPC model | NASA 3D Resources `Ceres_1_1000.glb` |
+| Game shape | Baked base body |
+|---|---|
+| `spinning_top` | Bennu-top silhouette (baked) |
+| `rubble_pile` | two-lobe rubble pile (baked) |
+| `elongated_potato` | Eros-like elongated potato (baked) |
+| `craggy_rock` | craggy rock (baked) |
+| `cratered_potato` | capsule potato (baked) |
+| `comet_nucleus` | moon potato (baked) |
+| `contact_binary` | two-lobe peanut (own baked base) |
+| `dwarf_planet` | near-sphere (own baked base) |
 
-**Download URLs** (public domain):
-
-```
-https://svs.gsfc.nasa.gov/vis/a000000/a005000/a005069/bennu_OLA_v21_PTM_very-high.glb
-https://assets.science.nasa.gov/content/dam/science/psd/solar/2023/09/b/Bennu_1_1.glb
-https://assets.science.nasa.gov/content/dam/science/psd/solar/2023/09/i/Itokawa_1_1.glb
-https://assets.science.nasa.gov/content/dam/science/psd/solar/2023/09/e/Eros_1_10.glb
-https://assets.science.nasa.gov/content/dam/science/psd/mars/resources/gltf_files/24878_Phobos_1_1000.glb
-https://assets.science.nasa.gov/content/dam/science/psd/solar/2023/09/v/Vesta_1_100.glb
-https://sbn.psi.edu/pds/shape-models/files/67P/cg_mspcd_shap2_001m_cart.obj
-https://sbn.psi.edu/pds/shape-models/files/RADAR/4179toutatis2.tab.obj
-https://assets.science.nasa.gov/content/dam/science/psd/solar/2023/09/c/Ceres_1_1000.glb
-```
-
-The PDS/PSA 67P model is a joint ESA/NASA archive product: credit "ESA/Rosetta/MPS for OSIRIS Team". Nothing here is share-alike.
-
-**Watertightness.** Every source is welded (`remove_doubles`) and hole-filled in the bake before decimation. Without that step, the glTF importer's UV/normal seam splits make collapse decimation shrink each face island on its own and tear the body open (measured up to 499 boundary edges per near tier — visible holes). `scripts/blender/audit_asteroid_meshes.py` re-checks the baked GLBs and `scripts/optimize-asteroid-glb.mjs` drops stray triangles; all 8 files now report **0 boundary edges** (checked byte-wise, not through an importer).
-
-**Size.** The library is 4.8 MB (was 17.6 MB). The bake writes **WebP** textures (quality 82, no PNG fallback) at 512×256 albedo / 512² normal, and `scripts/optimize-asteroid-glb.mjs` stores the geometry with **KHR_mesh_quantization** (POSITION int16, NORMAL int8, TEXCOORD_0 uint16 — 16 instead of 32 bytes per vertex). three.js r160 reads that extension natively, so no Draco/Meshopt decoder is downloaded.
-
-**Processing** (all offline, reproducible): `scripts/blender/build_asteroid_library.py` imports each GLB, normalizes it to a unit radius, caps the geometry at 260 k triangles, builds 3 shape variants (identity + 2 low-frequency normal-direction warps), and decimates each variant to 4 LOD tiers (280 / 1100 / 4000 / 10 000 triangles) with smooth shading. Every tier gets spherical UVs, the real photographic albedo is baked onto them (768×384 equirect), and the other two variants use the same map rolled by a third and two thirds of a turn, so the texture does not repeat. A tangent-space normal map (512×512) is baked per variant from the warped high-poly mesh, so the OLA boulder relief survives at every tier. Output: one GLB per archetype, 12 meshes + 3 materials (albedo + normal each), 0.2–0.9 MB after the optimizer.
-
-**Bennu near tier:** the geometry comes from the 322 MB `bennu_OLA_v21_PTM_very-high.glb` (17.9 M triangles, no UVs, no textures). It is decimated to the 150 k bake cap, and the photo albedo is transferred from the textured 2.7 k-triangle `Bennu_1_1.glb` by a selected-to-active bake.
-
-**Bodies without a photo map:** 67P and Toutatis ship as bare clay meshes (no UVs, no textures). Their albedo is generated in the bake as a seamless dark regolith (base 0.085 / 0.105 sRGB), and the real relief still comes from the baked normal map. Ceres uses its bundled `Ceres_1_1000.glb` texture like the other NASA bodies.
+**Build** (offline, reproducible): `scripts/blender/build_baked_asteroid_library.py`
+imports `build_baked_asteroids.py`, generates 3 variants (identity + 2
+low-frequency warps) × 4 LOD tiers (256 / 1088 / 3968 / 10 176 tris,
+equirect UV-sphere with split u seam), radial LOLA-DEM relief, per-variant
+1024×512 lunar albedo (rolled) and 1024×1024 analytic tangent-space normal
+map (green-inverted GLTF encoding, same as the Baked Asteroids), mesh names
+`a_<shape>_v<variant>_l<lod>`, geometry normalized to max vertex radius 1.0,
+WebP quality 84, one GLB per archetype + `manifest.json`. Total ~19 MB.
 
 ```sh
-blender -b --python scripts/blender/build_asteroid_library.py -- \
-  --src /path/to/nasa-glbs --out public/models/asteroids
+blender -b --python scripts/blender/build_baked_asteroid_library.py
+blender -b --python scripts/blender/build_baked_asteroid_library.py -- --only spinning_top
 ```
 
-**License:** NASA-produced media and PDS/USGS shape models are in the **public domain** (NASA Media Usage Guidelines; USGS Astropedia marks the mosaics "public domain"). Credit the missions above when redistributing.
-
-The normal maps that ship inside the source GLBs are NOT used: they are baked for the original mesh and decimation invalidates their tangent basis. The GLBs therefore carry maps re-baked by the script against the spherical UVs of the final mesh.
+**License:** NASA-produced lunar/LOLA data is in the public domain (NASA
+Media Usage Guidelines).
 
 ## Asteroid PBR texture set — `public/textures/asteroid-{albedo,normal,roughness,bump}.png`
 

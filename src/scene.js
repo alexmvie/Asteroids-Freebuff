@@ -140,11 +140,16 @@ export function createScene({ canvas } = {}) {
   scene.fog = new THREE.FogExp2(0x05060c, 0.0018);
 
   // --- Camera ------------------------------------------------------------
+  // v0.92.0 — far plane covers the giant streaming range: a 30 000u giant
+  // stays streamed until its centre is GIANT_STREAM_FACTOR (10.5) x radius
+  // = 315 000u away, plus its own 30 000u radius = 345 000u; 360 000 leaves
+  // a margin. Near 0.5 (was 0.1) keeps the depth range usable. The fog still
+  // hides ordinary bodies far before the far plane; only giants ignore it.
   const camera = new THREE.PerspectiveCamera(
     62,
     window.innerWidth / window.innerHeight,
-    0.1,
-    6000,
+    0.5,
+    360000,
   );
   // Follow-camera config. All offsets (FOLLOW_DISTANCE, FOLLOW_HEIGHT,
   // FOLLOW_LOOK_AHEAD) and damping (CHASE_DAMP, YAW_DAMP, CAMERA_ROLL_DAMP)
@@ -185,6 +190,15 @@ export function createScene({ canvas } = {}) {
   // (plain Vector3 / {x,y,z} / function) the target roll is 0 and
   // `smoothedRoll` damps to 0, so the bank fades out.
   let smoothedRoll = null;
+
+  // v0.96.0 — hyperjump camera snap. `snapCamera()` makes the next camera
+  // update jump straight to the target instead of damping across the map
+  // (the ship teleports on a hyperjump; a damped move would sweep over the
+  // old position for half a second).
+  let snapNext = false;
+  function snapCamera() {
+    snapNext = true;
+  }
 
   /**
    * Source of the camera's look-at point. Resolved each frame in
@@ -243,6 +257,8 @@ export function createScene({ canvas } = {}) {
    * Damping is framerate-independent via `1 - exp(-CHASE_DAMP * dt)`.
    */
   function updateCamera(dt = 0.016) {
+    const snap = snapNext;
+    snapNext = false;
     resolveChaseTarget();
 
     // ---- Compute yaw-relative offset + look-ahead (if ship) -----------
@@ -268,7 +284,7 @@ export function createScene({ canvas } = {}) {
       if (smoothedYaw == null) smoothedYaw = actualYaw;
       else {
         const yawDelta = wrapAngle(actualYaw - smoothedYaw);
-        const yawT = 1 - Math.exp(-YAW_DAMP * dt);
+        const yawT = snap ? 1 : 1 - Math.exp(-YAW_DAMP * dt);
         smoothedYaw += yawDelta * yawT;
       }
 
@@ -305,7 +321,7 @@ export function createScene({ canvas } = {}) {
     if (smoothedRoll == null) {
       smoothedRoll = shipRoll;
     } else {
-      const rollT = 1 - Math.exp(-CAMERA_ROLL_DAMP * dt);
+      const rollT = snap ? 1 : 1 - Math.exp(-CAMERA_ROLL_DAMP * dt);
       smoothedRoll += (shipRoll - smoothedRoll) * rollT;
     }
 
@@ -315,7 +331,7 @@ export function createScene({ canvas } = {}) {
     // look-ahead vector (otherwise lookAheadX/Z are 0 — a no-op).
     desiredTarget.x += lookAheadX;
     desiredTarget.z += lookAheadZ;
-    const t = 1 - Math.exp(-CHASE_DAMP * dt);
+    const t = snap ? 1 : 1 - Math.exp(-CHASE_DAMP * dt);
     currentTarget.lerp(desiredTarget, t);
 
     // ---- Smooth the camera position (offset from smoothed target) ------
@@ -446,6 +462,7 @@ export function createScene({ canvas } = {}) {
     nebulaDebug,
     lighting,
     setChaseTarget,
+    snapCamera,
     updateCamera,
     updateLighting,
     /**

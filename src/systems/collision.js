@@ -131,6 +131,207 @@ export function distSqToSegmentXZ(px, pz, ax, az, bx, bz) {
   return ddx * ddx + ddz * ddz;
 }
 
+// ---- v0.93.0 — screen-accurate bullet narrow-phase ----------------------
+//
+// Why the sphere test is not enough: the play plane is y = 0, but the camera
+// sits above it (FOLLOW_HEIGHT = 7) and looks down. A rock's rendered
+// silhouette is the projection of its 3D mesh along the camera rays onto the
+// play plane, and that projection is LARGER than the rock's cross-section in
+// the plane (a tall rock bulges toward the camera). A bullet at the visible
+// rim could therefore be outside the `spec.radius` sphere and pass through
+// the picture without a hit.
+//
+// The fix is the textbook two-stage query:
+//   1. Broad-phase: the infinite camera wedge through the bullet's swept
+//      segment (camera → previous position → current position) against the
+//      asteroid's bounding sphere. Cheap, conservative.
+//   2. Narrow-phase: the same wedge against the asteroid's actual mesh
+//      triangles (in the mesh's local space, where the affine transform
+//      preserves the wedge). A triangle hits when it crosses the camera
+//      plane inside the wedge.
+//
+// The wedge is the set of rays from the camera through the bullet segment,
+// extended infinitely, so a rock in front of OR behind the bullet along the
+// same screen ray counts — exactly what the player sees.
+
+/** Squared distance from a point to a ray (origin + t·dir, t ≥ 0). */
+function pointRayDistSq(px, py, pz, dx, dy, dz) {
+  const lenSq = dx * dx + dy * dy + dz * dz;
+  let t = lenSq > 0 ? (px * dx + py * dy + pz * dz) / lenSq : 0;
+  if (t < 0) t = 0;
+  const qx = px - t * dx;
+  const qy = py - t * dy;
+  const qz = pz - t * dz;
+  return qx * qx + qy * qy + qz * qz;
+}
+
+/**
+ * Does the infinite camera wedge (apex C, through segment A→B) intersect
+ * the sphere (S, r)? Conservative broad-phase for the mesh narrow-phase.
+ *
+ * @param {number} cx @param {number} cy @param {number} cz camera
+ * @param {number} ax @param {number} ay @param {number} az bullet previous
+ * @param {number} bx @param {number} by @param {number} bz bullet current
+ * @param {number} sx @param {number} sy @param {number} sz sphere centre
+ * @param {number} r sphere radius
+ * @returns {boolean}
+ */
+export function cameraWedgeHitsSphere(cx, cy, cz, ax, ay, az, bx, by, bz, sx, sy, sz, r) {
+  const aX = ax - cx, aY = ay - cy, aZ = az - cz;
+  const bX = bx - cx, bY = by - cy, bZ = bz - cz;
+  const sX = sx - cx, sY = sy - cy, sZ = sz - cz;
+  if (sX * sX + sY * sY + sZ * sZ <= r * r) return true;
+  const nX = aY * bZ - aZ * bY;
+  const nY = aZ * bX - aX * bZ;
+  const nZ = aX * bY - aY * bX;
+  const nLenSq = nX * nX + nY * nY + nZ * nZ;
+  const aLenSq = aX * aX + aY * aY + aZ * aZ;
+  const bLenSq = bX * bX + bY * bY + bZ * bZ;
+  if (nLenSq < 1e-12 * aLenSq * bLenSq || aLenSq < 1e-12) {
+    // Degenerate wedge: stationary bullet or motion along the view ray.
+    return pointRayDistSq(sX, sY, sZ, aX, aY, aZ) <= r * r;
+  }
+  const nLen = Math.sqrt(nLenSq);
+  const signed = nX * sX + nY * sY + nZ * sZ;
+  const d = signed / nLen;
+  if (Math.abs(d) > r) return false;
+  // Project the sphere centre onto the camera plane and express it in the
+  // cone basis (a, b): P = α·a + β·b with α, β ≥ 0 inside the wedge.
+  const k = signed / nLenSq;
+  const px = sX - k * nX, py = sY - k * nY, pz = sZ - k * nZ;
+  const alpha = ((py * bZ - pz * bY) * nX + (pz * bX - px * bZ) * nY + (px * bY - py * bX) * nZ) / nLenSq;
+  const beta = ((aY * pz - aZ * py) * nX + (aZ * px - aX * pz) * nY + (aX * py - aY * px) * nZ) / nLenSq;
+  let inPlaneDistSq = 0;
+  if (alpha < 0 || beta < 0) {
+    const dA = pointRayDistSq(px, py, pz, aX, aY, aZ);
+    const dB = pointRayDistSq(px, py, pz, bX, bY, bZ);
+    inPlaneDistSq = dA < dB ? dA : dB;
+  }
+  return d * d + inPlaneDistSq <= r * r;
+}
+
+/**
+ * Infinite-ray / triangle intersection (Möller–Trumbore, t ≥ 0).
+ * Used for the degenerate wedge (bullet stationary or moving along the
+ * view ray, so its screen position is a single point).
+ *
+ * @returns {boolean}
+ */
+export function rayIntersectsTriangle(ox, oy, oz, dx, dy, dz, ax, ay, az, bx, by, bz, cx, cy, cz) {
+  const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+  const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+  const hx = dy * e2z - dz * e2y;
+  const hy = dz * e2x - dx * e2z;
+  const hz = dx * e2y - dy * e2x;
+  const det = e1x * hx + e1y * hy + e1z * hz;
+  if (det > -1e-12 && det < 1e-12) return false;
+  const inv = 1 / det;
+  const sx = ox - ax, sy = oy - ay, sz = oz - az;
+  const u = (sx * hx + sy * hy + sz * hz) * inv;
+  if (u < -1e-6 || u > 1 + 1e-6) return false;
+  const qx = sy * e1z - sz * e1y;
+  const qy = sz * e1x - sx * e1z;
+  const qz = sx * e1y - sy * e1x;
+  const v = (dx * qx + dy * qy + dz * qz) * inv;
+  if (v < -1e-6 || u + v > 1 + 1e-6) return false;
+  const t = (e2x * qx + e2y * qy + e2z * qz) * inv;
+  return t >= 0;
+}
+
+/**
+ * Does the infinite camera wedge (apex C, through segment A→B) intersect
+ * any triangle in a flat triangle soup? `tris` is 9 floats per triangle
+ * (3 vertices × xyz), in the same space as C, A, B.
+ *
+ * A triangle hits when it crosses the camera plane (C, A, B) and the
+ * intersection segment lies inside the cone spanned by (A−C) and (B−C)
+ * with non-negative coefficients — i.e. some camera ray through the
+ * bullet's swept screen path passes through the triangle.
+ *
+ * @param {number} cx @param {number} cy @param {number} cz camera
+ * @param {number} ax @param {number} ay @param {number} az bullet previous
+ * @param {number} bx @param {number} by @param {number} bz bullet current
+ * @param {Float32Array} tris flat triangle soup (9 floats per triangle)
+ * @param {number} triCount number of triangles
+ * @returns {boolean}
+ */
+export function cameraWedgeIntersectsMesh(cx, cy, cz, ax, ay, az, bx, by, bz, tris, triCount) {
+  if (!tris || triCount <= 0) return false;
+  const aX = ax - cx, aY = ay - cy, aZ = az - cz;
+  const bX = bx - cx, bY = by - cy, bZ = bz - cz;
+  const nX = aY * bZ - aZ * bY;
+  const nY = aZ * bX - aX * bZ;
+  const nZ = aX * bY - aY * bX;
+  const nLenSq = nX * nX + nY * nY + nZ * nZ;
+  const aLenSq = aX * aX + aY * aY + aZ * aZ;
+  const bLenSq = bX * bX + bY * bY + bZ * bZ;
+  const degenerate = nLenSq < 1e-12 * aLenSq * bLenSq || aLenSq < 1e-12;
+  const EPS = 1e-9;
+  for (let t = 0; t < triCount; t++) {
+    const o = t * 9;
+    const t0x = tris[o], t0y = tris[o + 1], t0z = tris[o + 2];
+    const t1x = tris[o + 3], t1y = tris[o + 4], t1z = tris[o + 5];
+    const t2x = tris[o + 6], t2y = tris[o + 7], t2z = tris[o + 8];
+    if (degenerate) {
+      if (rayIntersectsTriangle(cx, cy, cz, aX, aY, aZ, t0x, t0y, t0z, t1x, t1y, t1z, t2x, t2y, t2z)) return true;
+      continue;
+    }
+    const d0 = nX * (t0x - cx) + nY * (t0y - cy) + nZ * (t0z - cz);
+    const d1 = nX * (t1x - cx) + nY * (t1y - cy) + nZ * (t1z - cz);
+    const d2 = nX * (t2x - cx) + nY * (t2y - cy) + nZ * (t2z - cz);
+    if ((d0 > EPS && d1 > EPS && d2 > EPS) || (d0 < -EPS && d1 < -EPS && d2 < -EPS)) continue;
+    // Intersection of the triangle with the camera plane: up to 2 points.
+    let p0x = 0, p0y = 0, p0z = 0, p1x = 0, p1y = 0, p1z = 0, count = 0;
+    const add = (x, y, z) => {
+      if (count === 0) { p0x = x; p0y = y; p0z = z; count = 1; }
+      else if (count === 1) {
+        const dx = x - p0x, dy = y - p0y, dz = z - p0z;
+        if (dx * dx + dy * dy + dz * dz > 1e-12) { p1x = x; p1y = y; p1z = z; count = 2; }
+      }
+    };
+    if (Math.abs(d0) <= EPS) add(t0x, t0y, t0z);
+    if (Math.abs(d1) <= EPS) add(t1x, t1y, t1z);
+    if (Math.abs(d2) <= EPS) add(t2x, t2y, t2z);
+    if ((d0 > EPS && d1 < -EPS) || (d0 < -EPS && d1 > EPS)) {
+      const k = d0 / (d0 - d1);
+      add(t0x + k * (t1x - t0x), t0y + k * (t1y - t0y), t0z + k * (t1z - t0z));
+    }
+    if ((d1 > EPS && d2 < -EPS) || (d1 < -EPS && d2 > EPS)) {
+      const k = d1 / (d1 - d2);
+      add(t1x + k * (t2x - t1x), t1y + k * (t2y - t1y), t1z + k * (t2z - t1z));
+    }
+    if ((d2 > EPS && d0 < -EPS) || (d2 < -EPS && d0 > EPS)) {
+      const k = d2 / (d2 - d0);
+      add(t2x + k * (t0x - t2x), t2y + k * (t0y - t2y), t2z + k * (t0z - t2z));
+    }
+    if (count === 0) continue;
+    // Cone coordinates: P − C = α·a + β·b, inside the wedge iff α, β ≥ 0.
+    const alphaOf = (px, py, pz) => {
+      const x = px - cx, y = py - cy, z = pz - cz;
+      return ((y * bZ - z * bY) * nX + (z * bX - x * bZ) * nY + (x * bY - y * bX) * nZ) / nLenSq;
+    };
+    const betaOf = (px, py, pz) => {
+      const x = px - cx, y = py - cy, z = pz - cz;
+      return ((aY * z - aZ * y) * nX + (aZ * x - aX * z) * nY + (aX * y - aY * x) * nZ) / nLenSq;
+    };
+    if (count === 1) {
+      if (alphaOf(p0x, p0y, p0z) >= -EPS && betaOf(p0x, p0y, p0z) >= -EPS) return true;
+      continue;
+    }
+    const a0 = alphaOf(p0x, p0y, p0z), a1 = alphaOf(p1x, p1y, p1z);
+    const b0 = betaOf(p0x, p0y, p0z), b1 = betaOf(p1x, p1y, p1z);
+    if (a0 < -EPS && a1 < -EPS) continue;
+    if (b0 < -EPS && b1 < -EPS) continue;
+    let lo = 0, hi = 1;
+    if (a0 < -EPS) { const k = a0 / (a0 - a1); if (k > lo) lo = k; }
+    else if (a1 < -EPS) { const k = a0 / (a0 - a1); if (k < hi) hi = k; }
+    if (b0 < -EPS) { const k = b0 / (b0 - b1); if (k > lo) lo = k; }
+    else if (b1 < -EPS) { const k = b0 / (b0 - b1); if (k < hi) hi = k; }
+    if (lo <= hi + 1e-9) return true;
+  }
+  return false;
+}
+
 /**
  * Find all bullet↔asteroid collisions in the current frame.
  *
@@ -154,12 +355,22 @@ export function distSqToSegmentXZ(px, pz, ax, az, bx, bz) {
  * the asteroid set is large enough (~50+ asteroids) to make the
  * broad-phase worthwhile.
  *
+ * v0.93.0: optional `camera`. When given and the asteroid exposes
+ * `hitTestBulletPath` (real asteroid entities do), the bullet↔asteroid
+ * test becomes the two-stage screen-accurate query described above:
+ * camera-wedge vs bounding sphere (broad-phase), then camera-wedge vs
+ * mesh triangles (narrow-phase). The spatial hash is skipped on that
+ * path because the visible silhouette can extend far behind the rock's
+ * centre, so the bullet's cell is not a valid candidate filter. Entities
+ * without `hitTestBulletPath` (test mocks) keep the sphere/swept test.
+ *
  * @param {{
- *   asteroids: Array<{ getPosition: () => {x:number,y:number,z:number}, getRadius: () => number }>,
+ *   asteroids: Array<{ getPosition: () => {x:number,y:number,z:number}, getRadius: () => number, getHitRadius?: () => number, hitTestBulletPath?: Function }>,
  *   bullets: { forEachActive: (fn: (b: any, i: number) => void) => void },
  *   bulletRadius?: number,
  *   dt?: number,
  *   spatialHash?: { queryCandidates: (x:number, z:number) => Array<{ entity: any, index: number }> } | null,
+ *   camera?: { position: {x:number,y:number,z:number} } | null,
  * }} opts
  * @returns {Array<{ bulletIndex: number, asteroidIndex: number }>}
  */
@@ -169,9 +380,12 @@ export function findBulletHits({
   bulletRadius = BULLET_RADIUS,
   dt = 0,
   spatialHash = null,
+  camera = null,
 } = {}) {
   if (!asteroids || !bullets) return [];
   const hits = [];
+  const cam = camera && camera.position ? camera.position : null;
+  const useScreenPath = !!(cam && typeof cam.x === 'number' && typeof cam.y === 'number' && typeof cam.z === 'number');
   bullets.forEachActive((b, bulletIndex) => {
     const bp = b.position;
     // Previous position: current - velocity * dt. If dt is missing or
@@ -180,6 +394,42 @@ export function findBulletHits({
     const prevX = useSwept ? bp.x - b.velocity.x * dt : bp.x;
     const prevZ = useSwept ? bp.z - b.velocity.z * dt : bp.z;
     const prevY = useSwept ? bp.y - b.velocity.y * dt : bp.y;
+    if (useScreenPath) {
+      // v0.93.0 — two-stage screen-accurate test. Iterate all asteroids:
+      // the visible silhouette can reach far behind the rock's centre, so
+      // the bullet's spatial-hash cell is not a valid candidate filter.
+      for (let i = 0; i < asteroids.length; i++) {
+        const a = asteroids[i];
+        if (!a || typeof a.getPosition !== 'function') continue;
+        const ap = a.getPosition();
+        if (typeof a.hitTestBulletPath === 'function') {
+          const ar = typeof a.getHitRadius === 'function' ? a.getHitRadius() : a.getRadius();
+          // Stage 1 — broad-phase: camera wedge vs bounding sphere.
+          if (!cameraWedgeHitsSphere(cam.x, cam.y, cam.z, prevX, prevY, prevZ, bp.x, bp.y, bp.z, ap.x, ap.y, ap.z, ar + bulletRadius)) continue;
+          // Stage 2 — narrow-phase: camera wedge vs mesh triangles.
+          if (a.hitTestBulletPath(cam.x, cam.y, cam.z, prevX, prevY, prevZ, bp.x, bp.y, bp.z)) {
+            hits.push({ bulletIndex, asteroidIndex: i });
+            break;
+          }
+          continue;
+        }
+        // Legacy sphere/swept test for entities without the mesh test.
+        const ar = a.getRadius();
+        if (overlapXYZ(bp.x, bp.y, bp.z, bulletRadius, ap.x, ap.y, ap.z, ar)) {
+          hits.push({ bulletIndex, asteroidIndex: i });
+          break;
+        }
+        if (useSwept) {
+          const distSq = distSqToSegmentXZ(ap.x, ap.z, prevX, prevZ, bp.x, bp.z);
+          const combinedR = bulletRadius + ar;
+          if (distSq < combinedR * combinedR) {
+            hits.push({ bulletIndex, asteroidIndex: i });
+            break;
+          }
+        }
+      }
+      return;
+    }
     if (spatialHash) {
       // Broad-phase via spatial hash. Skip the O(N²) scan entirely;
       // iterate only the 3x3 cell neighborhood around the bullet.
@@ -244,17 +494,30 @@ export function findBulletHits({
  * neighborhood and deduplicates by `j > i` so the same pair is never
  * reported twice.
  *
+ * v0.96.1 — optional `directSet` (a Set of the bodies kept OUT of the
+ * hash, radius > 60u up to the 30 000u giants). The caller's hash is built
+ * over the small field bodies only (cell ~ 2 x 60 + gap); a cell sized for
+ * giants (60 000u) would swallow the whole field and turn the 3x3 query
+ * into a full O(N²) sweep. The few direct bodies (~21) are tested against
+ * every body directly. Pair indices always refer to `asteroids`.
+ *
  * @param {Array<{getPosition: () => {x:number,y:number,z:number}, getRadius: () => number}>} asteroids
- * @param {{ spatialHash?: { queryCandidates: (x:number, z:number) => Array<{ entity: any, index: number }> } | null }} [opts]
+ * @param {{
+ *   spatialHash?: { queryCandidates: (x:number, z:number) => Array<{ entity: any, index: number }> } | null,
+ *   directSet?: Set<any> | null,
+ * }} [opts]
  * @returns {Array<{i:number, j:number}>}
  */
 export function findAsteroidPairs(asteroids, opts = {}) {
   if (!asteroids || asteroids.length < 2) return [];
   const spatialHash = opts.spatialHash || null;
+  const directSet = opts.directSet || null;
   const pairs = [];
   if (spatialHash) {
     for (let i = 0; i < asteroids.length; i++) {
       const a = asteroids[i];
+      // Direct bodies are handled by the direct scan below (not in the hash).
+      if (directSet && directSet.has(a)) continue;
       const ap = a.getPosition();
       const ar = a.getRadius();
       const candidates = spatialHash.queryCandidates(ap.x, ap.z);
@@ -265,10 +528,30 @@ export function findAsteroidPairs(asteroids, opts = {}) {
         // reached B in the outer loop). Requires `i < j` invariant.
         if (cand.index <= i) continue;
         const b = cand.entity;
+        // Guard for callers whose hash still contains direct bodies.
+        if (directSet && directSet.has(b)) continue;
         const bp = b.getPosition();
         const br = b.getRadius();
         if (overlapXYZ(ap.x, ap.y, ap.z, ar, bp.x, bp.y, bp.z, br)) {
           pairs.push({ i, j: cand.index });
+        }
+      }
+    }
+    if (directSet) {
+      for (let i = 0; i < asteroids.length; i++) {
+        const a = asteroids[i];
+        if (!directSet.has(a)) continue;
+        const ap = a.getPosition();
+        const ar = a.getRadius();
+        for (let j = 0; j < asteroids.length; j++) {
+          if (j === i) continue;
+          const b = asteroids[j];
+          // Direct↔direct is reported once, from the lower index.
+          if (j < i && directSet.has(b)) continue;
+          const bp = b.getPosition();
+          if (overlapXYZ(ap.x, ap.y, ap.z, ar, bp.x, bp.y, bp.z, b.getRadius())) {
+            pairs.push({ i: i < j ? i : j, j: i < j ? j : i });
+          }
         }
       }
     }
@@ -373,7 +656,7 @@ export function resolveAsteroidCollision(a, b) {
  * }} opts
  * @returns {number} asteroid index, or -1
  */
-export function findAsteroidPowerupIndex({ asteroids, powerup, spatialHash = null } = {}) {
+export function findAsteroidPowerupIndex({ asteroids, powerup, spatialHash = null, large = null } = {}) {
   if (!asteroids || !powerup) return -1;
   const pp = powerup.getPosition();
   const pr = powerup.getRadius();
@@ -385,6 +668,17 @@ export function findAsteroidPowerupIndex({ asteroids, powerup, spatialHash = nul
       const ap = a.getPosition();
       if (overlapXYZ(ap.x, ap.y, ap.z, a.getRadius(), pp.x, pp.y, pp.z, pr)) {
         return cand.index;
+      }
+    }
+    // v0.96.1 — bodies > 60u live outside the hash.
+    if (large) {
+      for (let g = 0; g < large.length; g++) {
+        const entry = large[g];
+        const a = entry.entity;
+        const ap = a.getPosition();
+        if (overlapXYZ(ap.x, ap.y, ap.z, a.getRadius(), pp.x, pp.y, pp.z, pr)) {
+          return entry.index;
+        }
       }
     }
     return -1;
@@ -515,6 +809,11 @@ export function scoreForSize(size) {
  * (the AI factory uses this to filter dead pirates out of the
  * target list).
  *
+ * v0.94.1: a bullet may carry `b.owner` (the ship that fired it). The
+ * owner is never a hit target for its own bullet — every weapon spawns
+ * the bullet at the shooter's centre, so without this filter the bullet
+ * would hit the shooter on its first frame and never leave the muzzle.
+ *
  * v0.64.x: optional `spatialHash` for the broad-phase. The hash is
  * built from the `ships` array the caller passes; each bullet
  * queries the 3x3 cell neighborhood at its position and runs
@@ -552,6 +851,7 @@ export function findBulletShipHits({
         const cand = candidates[c];
         const s = cand.entity;
         if (!s || !s.position) continue;
+        if (b.owner && s === b.owner) continue; // never hit the shooter
         const sp = s.position;
         if (typeof sp.x !== 'number' || typeof sp.z !== 'number') continue;
         if (overlapXYZ(bp.x, bp.y, bp.z, bulletRadius, sp.x, sp.y, sp.z, shipRadius)) {
@@ -573,6 +873,7 @@ export function findBulletShipHits({
     for (let i = 0; i < ships.length; i++) {
       const s = ships[i];
       if (!s || !s.position) continue;
+      if (b.owner && s === b.owner) continue; // never hit the shooter
       const sp = s.position;
       if (typeof sp.x !== 'number' || typeof sp.z !== 'number') continue;
       // Discrete check first (handles slow/stationary bullets).
@@ -792,6 +1093,7 @@ export function findShipAsteroidHits({
   shipRadius = SHIP_RADIUS,
   spatialHash = null,
   maxPerShip = 1,
+  large = null,
 } = {}) {
   if (!ships || !asteroids) return [];
   const hits = [];
@@ -811,6 +1113,20 @@ export function findShipAsteroidHits({
         if (overlapXYZ(sp.x, sp.y || 0, sp.z, sr, ap.x, ap.y, ap.z, a.getRadius())) {
           hits.push({ shipIndex: i, asteroidIndex: cand.index });
           found++;
+        }
+      }
+      // v0.96.1 — bodies > 60u are not in the hash (see
+      // findAsteroidPairs); test the handful of them directly.
+      if (found < maxPerShip && large) {
+        for (let g = 0; g < large.length && found < maxPerShip; g++) {
+          const entry = large[g];
+          const a = entry.entity;
+          if (!a || typeof a.getPosition !== 'function') continue;
+          const ap = a.getPosition();
+          if (overlapXYZ(sp.x, sp.y || 0, sp.z, sr, ap.x, ap.y, ap.z, a.getRadius())) {
+            hits.push({ shipIndex: i, asteroidIndex: entry.index });
+            found++;
+          }
         }
       }
       continue;

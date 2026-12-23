@@ -1,3 +1,51 @@
+## v0.97.0 — Baked-Asteroiden-Library, opake Riesen, neue Planetentexturen
+
+- **Asteroiden-Library neu gebaut** (`scripts/blender/build_baked_asteroid_library.py`): alle 8 Archetypen × 3 Varianten × 4 LODs (256/1088/3968/10176 Tris) mit dem Blender-Baked-Rezept (LOLA-DEM, equirect UV-Sphäre, 1024×512 Lunar-Albedo, 1024×1024 analytische Normal-Map, WebP q84, je Variante eigenes Material, Geometrie auf max. Radius 1.0 normiert). Ersetzt die blurry/dunklen NASA-Foto-GLBs (512×256-Albedo, dunkle 67P/Toutatis). `manifest.json` LOD-Liste auf 4 Einträge korrigiert. Viewer + Spiel: `baked_*_v0`, 1024×512 Map + Normal, 0 Fehler.
+- **Riesen-Asteroiden** (r > 300u): kein transparentes/fog-freies Clone-Material und kein Opacity-Fade (3R..10R) mehr — geteiltes opakes Material mit Scene-Fog; am 10.5R-Stream-Rand (≥ 3150u) ist der Nebel undurchsichtig (< 1e-13), Riesen tauchen also aus dem Nebel auf statt als dunkler Geist einzublenden. `GIANT_FADE_INNER/OUTER_FACTOR` entfernt.
+- **Planeten**: `makePlanetTexture` neu (1024×512, nahtloses 3D-Value-Noise-FBM auf Kugelrichtung; Gasriesen ab 3000u: turbulente Breitenbänder + Sturm-Ovale + dunkle Bänder; Gesteinsplaneten: Kontinente, Krater-Mottling, Polkappen; Tonwert 38..216). Material `color 0xb8b8b8`, `emissiveMap` + `emissiveIntensity 0.48` → Kontrast bleibt unter ACES erhalten, Nachtseite lesbar.
+- **Geprüft:** `npm test` 856/856, `npm run build` sauber; Playwright (0 Konsolenfehler): Kestrel I/II/III (Gestein orange, Gasriesen blau/creme mit Ringen), Zadajoth, Phiojouk, Yakouxios, Xizouceon 2; Rieser live opak/texturiert (`fog:true, transparent:false, sharedAssets:true`); Asset-Viewer Asteroiden mit neuen Maps.
+
+---
+## v0.96.0 — Sternsysteme, Galaxiekarte + Hyperjump, Himmelskörper (Planeten, Black Holes, Magnetare)
+
+- Neu: `src/world/galaxy-constants.js`, `src/world/galaxy.js` — unbegrenztes Sektorgitter, jeder Sektor ein deterministisches Sternsystem (Name, Typ, Seed, Sternfarbe, Körper); Heimat `(0,0)` = Kestrel mit `INITIAL_SYSTEM_SEED` + Station. Typen: planetary (52 %), asteroid_belt (22 %), black_hole (13 %), magnetar (13 %); `getJumpTargets` = 8 Nachbarn.
+- Neu: `src/systems/galaxy-navigation.js` (Current/Jump/Reset), `src/systems/celestial-bodies.js` (Planeten mit prozeduraler Textur + Ringen, Black Hole mit Akkretionsring, Magnetar mit Strahlen; Stern-Rig per `lighting.setStarVisual`), `src/ui/star-map.js` + HTML/CSS (System-Chip, Sternkarte mit `J`, Jump-Fade).
+- `asteroid-field.js`: `setSystem(seed)` + `getSystemSeed()`; `scene.js`: `snapCamera()`; `space-lighting.js`: `setStarVisual()`.
+- `main.js`: `applySystem()`, `requestHyperjump()` (Fade → Systemwechsel, Schiff/Piraten reset, Kamera-Snap), Reset → Kestrel, Nebel mit `currentSystem.seed`, `window.__app.debug.galaxy`.
+- Geprüft: `npm test` 853/853, Build sauber; Playwright: Karte öffnet mit 8 Zielen, Klick auf Black Hole (0,1) Phiojouk wechselt System (Station/Sonne aus, Feld neu), Rückjump nach Kestrel ok, 0 Konsolenfehler; Screenshots Kestrel/Karte/Black Hole/Magnetar/Planetensystem geprüft.
+- Grenzen: Körper statisch (keine Kollision/Landung/Bahn), Riesen können Körper überlappen, kein Floating-Origin-Rebase.
+
+---
+## v0.95.3 — Asteroiden poppen nicht mehr / wachsen nicht mehr wie Seifenblasen
+
+- Ursache: Chunk-Spalte mit R=4 entstand bei 800u (Fog 12,6 % Licht), Fade-Band 600..800u → Körper wurden im sichtbaren Bereich von 0 auf volle Größe skaliert; 300u-Körper zusätzlich mit naher Kante 300u näher.
+- `BUBBLE_RADIUS_CHUNKS` 4 → 8 (17×17 = 289 Chunks): Add/Evict erst bei ≥ 1600u.
+- Fade auf Oberflächenabstand (`cameraDist − radius`): 1100u voll → 1300u null (= 1600 − `ASTEROID_FIELD_MAX_RADIUS`), Guard im Modul; `mesh.visible = false` bei Fade 0.
+- Live: Adds 1599..2461u, Removes 1604..2483u, Skalierung nur ab Oberfläche 1085u (Fog ≤ 2,2 %), 0 Konsolenfehler; `npm test` 845/845, Build sauber.
+
+---
+## v0.95.1 — Baked Asteroids: echtes DEM-Relief + analytische Normal-Map für alle sechs; NASA-Library cleanup
+
+- `scripts/blender/build_baked_asteroids.py` (headless) baut alle sechs Baked-GLBs aus `artifacts/moon-data/` neu: UV-Sphärengitter mit getrennter u-Naht, form-spezifischer sternförmiger Basiskörper, radiale LOLA-DEM-Verschiebung, analytische 2048×1024-Tangent-Normal-Map, 1024×512 Mond-Albedo, WebP-GLB (~2.4 MB). Mond-Kartoffel ELONG 1.32 → 1.14.
+- `src/systems/showcase.js`: Baked-Einträge alle `texSet: null` + `tint`; Loader wendet `tint` auf `material.color` an.
+- `scripts/clean-asteroid-glb.mjs`: entfernt lose Dreiecksinseln aus der NASA-Library (Bennu `spinning_top` Variante 3: 2 Inseln à 12 Tris je Tier, 48 Tris gesamt).
+- Audit: 0 Randkanten, 0 Non-Manifold, 0 degenerierte Tris in allen 6 Baked- und 8 NASA-GLBs; 845/845 Tests, Build sauber.
+
+---
+## v0.92.0 — Asteroiden-Skala 6u..30 000u, nicht-kugeliges Feld, Riesen-Streaming
+
+**User:** "wir brauchen im space viel mehr asteroiden die NICHT wie eine kugel aussehen. die grösse der asteroiden ist noch immer zu klein. mach eine neue skala. die ganz grossen sollen nochmal um faktor 100 grösser sein. dann mach abstufungen bis zur aktuellen keinen grösse. verteile die abstufung realistisch und auch die anzahl der generierten asteroiden prozentuell. also weniger grosse mehr mttlere noch mehr kleine."
+
+**Skala:** 12 geometrische Bänder (~2,15×/Schritt) von 6u bis 30 000u (100× die alte 300u-Decke): sechs Feldbänder (6–9, 9–16, 16–30, 30–60, 60–140, 140–300u; Design-Budgets 62,4 / 20,4 / 10 / 4,6 / 2,1 / 0,5 %, Summe 100) und sechs Riesenbänder (300–650 … 14000–30000u; echter Mengenanteil `giantShare` = fill/pitch²: 85,59 / 11,58 / 2,02 / 0,54 / 0,19 / 0,08 %, Summe 100). `MAX_ASTEROID_RADIUS` 300 → 30 000. Feldbänder werden weiter pro Chunk gestreamt (`generateChunk`), Riesen laufen über einen eigenen, deterministischen Gitter-Placer + `collectGiantsNear` (10,5×Radius Stream-Radius) im `asteroid-field`.
+
+**Dichte:** Ziel 5 → 7 Körper/Chunk, Bunch-Gate dichter (Floor 0,12→0,34, Gain 1,5→2,1, Cloud-Cut 0,45→0,40), Kalibrierung neu gemessen: große Stichprobe (25×25 Chunks, 4432 Körper) 7,09 Körper/Chunk, gemessener Mix 55,0 / 25,9 / 13,0 / 4,4 / 1,4 / 0,3 % (Chips verlieren durch die Same-Band-Hash-Regel mehr Kandidaten, 16–300u-Fills kappen bei 95 %); 9×9-Startblase: 462 Feldkörper (5,70/Chunk), min. Oberflächenabstand 6,09u, 0 im Spawn-Void.
+
+**Nicht kugelig:** `SHAPE_WEIGHTS` = 8/10/16/18/20/12/12/4 (78 % nicht-kugelige Archetypen: rubble_pile, elongated_potato, craggy_rock, comet_nucleus, contact_binary), `SCALE_JITTER` 0,14 → 0,62 (längste Achse bleibt 1,0 → Treffer-Sphäre v0.89.0 gültig, kürzeste Achse bis ~0,53; Treffer-Sphäre umschließt die gequetschte Silhouette dadurch bewusst). Live: 78,6 % nicht-kugelige Formen.
+
+**Riesen:** eigenes Mesh im feinsten LOD, Material-Klon pro Entity mit `fog:false, transparent:true`, castShadow aus, Opazitäts-Fade 3R..10R (kubisch), ein Treffer zerstört, `dispose()` gibt das Material frei; Feldkörper weichen jedem Riesen aus; Kamera far 360 000. Am Ursprung 12 Riesen (390–23 067u Radius), inkl. 100×-Riese `g-11-0--3` (18 225u, 8,0R, 14,2° scheinbar) am Starthimmel. Neu `field.removeEntity()`: zerstörte Riesen werden gemerkt und tauchen nach Wegfliegen nicht wieder auf (`tests/asteroid-field.test.js`).
+
+**Geprüft:** `npm test` 835/835 grün, `npm run build` sauber, `node scripts/measure-field.mjs` (Abstände: Feld–Riese 1507,8u, Riese–Riese 355,2u), Playwright live: Entities inkl. 12 Riesen, 0 Konsolenfehler, Screenshots geprüft. Offen/bewusst: Riesen zerfallen nicht, AI-Ausweichen vor Riesen, Broadphase effektiv O(n²) durch 60 006u-Zelle, Riesen-Explosion bei 300u geklemmt.
+
 ## v0.78.0 — Demo-AI: 60-fps-Video, ruhige Powerup-Jagd (kein Zickzack, kein Orbit)
 
 **User:** "Nimm ein kurzes Video vom Demo-Modus mit voller Framerate auf und prüfe, ob die Powerup-Jagd visuell ruhig wirkt — keine engen Kreise, kein Zickzack. Tune die Sammel-Geschwindigkeit, wenn es noch unruhig aussieht."

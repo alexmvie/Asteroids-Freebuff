@@ -5,6 +5,7 @@ import { createPowerUp } from '../entities/powerup.js';
 import { SHAPE_TYPES } from '../world/chunk-constants.js';
 import { SUN_DIRECTION } from '../scene/lighting-constants.js';
 import { loadStationModel } from '../entities/station.js';
+import { loadAsteroidModels } from '../entities/asteroid-models.js';
 
 // ---------------------------------------------------------------------------
 // v0.72.0 — Object-Viewer Showcase mode.
@@ -134,15 +135,96 @@ const BLENDER_ASTEROID_ENTRIES = [
   // displaced onto a 64k potato high-poly, decimated to ~34k tris and
   // normal-baked high→low; it KEEPS its own baked maps (NASA moon
   // color + tangent-space normal) instead of the game texture sets.
-  { url: '/models/asteroid-moon-potato.glb', label: 'Blender · Moon Potato (LOLA DEM)', dist: 26, texSet: null },
-  { url: '/models/asteroid-spinning_top-42.glb', label: 'Blender · Spinning Top (Bennu/Ryugu)', dist: 24, texSet: 1 },
-  { url: '/models/asteroid-cratered_potato-42.glb', label: 'Blender · Cratered Potato', dist: 30, texSet: 3 },
-  { url: '/models/asteroid-rubble_pile-42.glb', label: 'Blender · Rubble Pile (Itokawa)', dist: 24, texSet: 2 },
-  { url: '/models/asteroid-elongated_potato-42.glb', label: 'Blender · Elongated Potato (Eros)', dist: 38, texSet: 4 },
-  { url: '/models/asteroid-42.glb', label: 'Blender · Craggy Rock', dist: 32, texSet: 5 },
+  // v0.95.0 — all six baked GLBs are rebuilt by
+  // scripts/blender/build_baked_asteroids.py with the Moon-Potato recipe
+  // (real LOLA DEM relief + analytic normal map + lunar albedo, equirect
+  // UVs). They keep their own baked maps (texSet: null) and differ only
+  // by a subtle per-shape material tint (material.color multiplies the
+  // albedo map).
+  { url: '/models/asteroid-moon-potato.glb', label: 'Blender · Moon Potato (LOLA DEM)', dist: 26, texSet: null, tint: 0xffffff },
+  { url: '/models/asteroid-spinning_top-42.glb', label: 'Blender · Spinning Top (Bennu/Ryugu)', dist: 24, texSet: null, tint: 0xdedad2 },
+  { url: '/models/asteroid-cratered_potato-42.glb', label: 'Blender · Cratered Potato', dist: 30, texSet: null, tint: 0xcfc8bd },
+  { url: '/models/asteroid-rubble_pile-42.glb', label: 'Blender · Rubble Pile (Itokawa)', dist: 24, texSet: null, tint: 0xc4beb4 },
+  { url: '/models/asteroid-elongated_potato-42.glb', label: 'Blender · Elongated Potato (Eros)', dist: 38, texSet: null, tint: 0xdcc5ac },
+  { url: '/models/asteroid-42.glb', label: 'Blender · Craggy Rock', dist: 32, texSet: null, tint: 0xb9b3aa },
 ];
 const _blenderGlbCache = new Map(); // url -> THREE.Group | null
 const _blenderGlbLoading = new Map(); // url -> in-flight Promise
+
+// v0.92.x — extra single-model GLBs in public/models that the game itself
+// does not render in the field (the space-battle cover reconstruction and
+// the laser pick-up model). The asset viewer lists them so every 3D file
+// in public/models is browsable.
+// (space-cover-scene.glb is intentionally omitted: it is a complete diorama
+// with its own sky sphere, not a single object; see space-battle.html.)
+const OTHER_GLB_ENTRIES = [
+  { url: '/models/space-cover-fighter.glb', label: 'Space Battle · Fighter', dist: 16, height: 4, targetSize: 9, spin: 0.4 },
+  { url: '/models/space-cover-cruiser.glb', label: 'Space Battle · Cruiser', dist: 22, height: 5, targetSize: 18, spin: 0.25 },
+];
+const POWERUP_GLB_ENTRIES = [
+  { url: '/models/powerup-laser.glb', label: 'Power-up · LASER (GLB)', dist: 7, height: 2.0, targetSize: 3.2, spin: 0.8 },
+];
+
+// v0.92.x — every NASA asteroid archetype ships 3 shape variants in
+// public/models/asteroids/ (manifest.json). The viewer lists each variant
+// as its own entry because that is what the field actually spawns.
+const NASA_VARIANT_COUNT = 3;
+const _extraGlbCache = new Map(); // key -> THREE.Group | null
+const _extraGlbLoading = new Map(); // key -> in-flight Promise
+
+/**
+ * Lazily load + normalize a generic GLB (center on origin, longest axis
+ * scaled to `targetSize`). Shared cache per (url, targetSize); callers only
+ * attach/detach the returned root, never dispose its resources.
+ *
+ * @param {string} url
+ * @param {number} targetSize
+ * @returns {Promise<import('three').Group | null>}
+ */
+function loadExtraGlb(url, targetSize) {
+  const key = `${url}|${targetSize}`;
+  if (_extraGlbCache.has(key)) return Promise.resolve(_extraGlbCache.get(key));
+  if (_extraGlbLoading.has(key)) return _extraGlbLoading.get(key);
+  const loading = (async () => {
+    let GLTFLoader;
+    try {
+      ({ GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js'));
+    } catch {
+      _extraGlbCache.set(key, null);
+      return null;
+    }
+    try {
+      const gltf = await new GLTFLoader().loadAsync(url);
+      const root = gltf.scene;
+      if (!root) throw new Error('GLB has no scene');
+      const bbox = new THREE.Box3().setFromObject(root);
+      const size = new THREE.Vector3();
+      bbox.getSize(size);
+      const maxDim = Math.max(size.x, size.y, size.z);
+      if (maxDim > 0 && Number.isFinite(targetSize)) root.scale.setScalar(targetSize / maxDim);
+      bbox.setFromObject(root);
+      const center = new THREE.Vector3();
+      bbox.getCenter(center);
+      root.position.sub(center);
+      root.traverse((o) => {
+        if (!o.isMesh) return;
+        o.castShadow = true;
+        o.receiveShadow = true;
+      });
+      _extraGlbCache.set(key, root);
+      return root;
+    } catch (e) {
+      // eslint-disable-next-line no-console
+      console.warn('[showcase] GLB load failed:', url, e && e.message ? e.message : e);
+      _extraGlbCache.set(key, null);
+      return null;
+    } finally {
+      _extraGlbLoading.delete(key);
+    }
+  })();
+  _extraGlbLoading.set(key, loading);
+  return loading;
+}
 
 /**
  * Lazily load + normalize a Blender-baked asteroid GLB. Centers the
@@ -157,7 +239,7 @@ const _blenderGlbLoading = new Map(); // url -> in-flight Promise
  * @param {number} texSet  1-5 game texture set applied at load
  * @returns {Promise<import('three').Group | null>}
  */
-function loadBlenderAsteroidGlb(url, texSet) {
+function loadBlenderAsteroidGlb(url, texSet, tint = null) {
   if (_blenderGlbCache.has(url)) {
     return Promise.resolve(_blenderGlbCache.get(url));
   }
@@ -193,7 +275,15 @@ function loadBlenderAsteroidGlb(url, texSet) {
         o.receiveShadow = true;
         const mats = Array.isArray(o.material) ? o.material : [o.material];
         for (const m of mats) {
-          if (!m || texSet == null) continue;
+          if (!m) continue;
+          if (texSet == null) {
+            // v0.95.0 — keep the GLB's own baked maps (DEM relief normal
+            // map + lunar albedo); the per-shape tint only multiplies
+            // material.color.
+            if (tint != null && m.color) m.color.setHex(tint);
+            m.needsUpdate = true;
+            continue;
+          }
           applyRealisticTextures(m, texSet);
         }
       });
@@ -244,7 +334,10 @@ function readResetOrbitDefault() {
       if (v != null) return v === '1' || v === 'true';
     }
   } catch { /* SSR / privacy mode */ }
-  return false;
+  // v0.92.x — default ON: each catalogue entry has its own framing distance
+  // (ship 12, asteroid 26, power-up 7, station 36). Keeping the previous
+  // entry's orbit cropped most assets off-screen.
+  return true;
 }
 function writeResetOrbitPref(v) {
   try {
@@ -320,6 +413,7 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
 
   let active = false;
   let index = 0;
+  let lastSelectedIndex = -1; // v0.92.x — an asset switch always re-frames
   let textureIndex = 1; // 1..5 (asteroid texture sets)
   let current = null; // { dispose, update(dt), root, label }
   const visibilityBackup = new Map(); // Object3D -> original visible
@@ -414,10 +508,10 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
   // selection) so switching objects is cheap and disposal is clean.
   const buildAsteroidEntry = (shapeIndex) => ({
     kind: 'asteroid',
-    category: 'Asteroids',
+    category: 'Asteroid Fallbacks',
     label: () => {
       const shape = ASTEROID_SHAPE_ORDER[shapeIndex];
-      return `Asteroid · ${SHAPE_LABELS[shape]} · Texture ${textureIndex}/5`;
+      return `Procedural · ${SHAPE_LABELS[shape]} · Texture ${textureIndex}/5`;
     },
     build: () => {
       const shape = ASTEROID_SHAPE_ORDER[shapeIndex];
@@ -431,15 +525,22 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
         velocity: { x: 0, y: 0, z: 0 },
         seed: asteroidSeedFor(shapeIndex, textureIndex),
         shape,
+        // Force the procedural builder: the library-backed models have their
+        // own catalogue entries and ignore the 5 texture sets.
+        procedural: true,
       };
       const entity = createAsteroidFromSpec({ spec, scene });
-      entity.mesh.userData.showcaseEntry = true;
       // v0.72.4 — LOD tiers are lazy in the game (only far builds at
       // spawn, close/mid on proximity). The showcase frames objects at
       // ~24u — always in the close tier — so build every tier now for
       // frame-1 full detail (no one-frame pop while the close mesh
       // streams in).
       entity.ensureAllLodLevels();
+      // Tag AFTER ensureAllLodLevels: the lazily built tiers are children
+      // added after the entity exists, and enforceIsolation() would hide
+      // any untagged mesh as if it were a game object.
+      entity.mesh.userData.showcaseEntry = true;
+      entity.mesh.traverse((o) => { o.userData.showcaseEntry = true; });
       return {
         root: entity.mesh,
         dist: 24,
@@ -457,6 +558,7 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     build: () => {
       const ship = createShip({ scene, position: { x: 0, y: 0, z: 0 } });
       ship.mesh.userData.showcaseEntry = true;
+      ship.mesh.traverse((o) => { o.userData.showcaseEntry = true; });
       // Browser only: swap the procedural placeholder for the real GLB
       // (same loader + orientation the game uses). Node tests skip the
       // fetch and stay on the procedural ship.
@@ -521,6 +623,85 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     };
   };
 
+  // v0.92.x — NASA shape-model library entries: one per (archetype,
+  // variant). These are the real asteroid models the field spawns
+  // (public/models/asteroids/asteroid-<shape>.glb, 3 variants each). The
+  // library is already loaded at boot; the finest LOD is shown at radius 8
+  // so it frames like the other rocks.
+  const buildNasaAsteroidEntry = (shapeIndex, variantIndex) => {
+    const shape = ASTEROID_SHAPE_ORDER[shapeIndex];
+    const label = `Asteroid · ${SHAPE_LABELS[shape]} · Variant ${variantIndex + 1}/${NASA_VARIANT_COUNT}`;
+    return {
+      kind: 'asteroid-model',
+      category: 'Asteroids',
+      label: () => label,
+      build: () => {
+        const wrapper = new THREE.Group();
+        wrapper.userData.showcaseEntry = true;
+        scene.add(wrapper);
+        let disposed = false;
+        loadAsteroidModels().then((lib) => {
+          if (!lib || disposed) return;
+          const archetype = (lib.archetypes || []).find((a) => a.shape === shape);
+          const variant = archetype && archetype.variants && archetype.variants[variantIndex % archetype.variants.length];
+          if (!variant) return;
+          const lods = Array.isArray(variant) ? variant : variant.lods;
+          const material = variant.material || archetype.material;
+          const geometry = lods && lods[lods.length - 1];
+          if (!geometry) return;
+          const mesh = new THREE.Mesh(geometry, material);
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          mesh.scale.setScalar(8); // unit-radius model -> radius-8 showcase rock
+          wrapper.add(mesh);
+          wrapper.traverse((o) => { o.userData.showcaseEntry = true; });
+        }).catch(() => {});
+        return {
+          root: wrapper,
+          dist: 26,
+          height: 5,
+          update: (dt) => { wrapper.rotation.y += dt * 0.3; },
+          dispose: () => {
+            disposed = true;
+            scene.remove(wrapper);
+            wrapper.clear();
+          },
+        };
+      },
+    };
+  };
+
+  // v0.92.x — generic single-model GLB entry (cover ships/scene + the laser
+  // power-up model). Uses the shared normalised root from loadExtraGlb; the
+  // wrapper only attaches/detaches it.
+  const buildGenericGlbEntry = ({ url, label, category, dist, height, targetSize, spin = 0.4 }) => ({
+    kind: 'glb',
+    category,
+    label: () => label,
+    build: () => {
+      const wrapper = new THREE.Group();
+      wrapper.userData.showcaseEntry = true;
+      scene.add(wrapper);
+      let disposed = false;
+      loadExtraGlb(url, targetSize).then((root) => {
+        if (!root || disposed) return;
+        wrapper.add(root);
+        wrapper.traverse((o) => { o.userData.showcaseEntry = true; });
+      });
+      return {
+        root: wrapper,
+        dist,
+        height,
+        update: (dt) => { wrapper.rotation.y += dt * spin; },
+        dispose: () => {
+          disposed = true;
+          scene.remove(wrapper);
+          wrapper.clear();
+        },
+      };
+    },
+  });
+
   // v0.73.2 — Blender-baked asteroid (Cycles). v0.73.4 — one entry per
   // baked archetype GLB. Loads the committed GLB lazily; until it
   // resolves the wrapper stays an empty (invisible) group. The GLB
@@ -528,7 +709,7 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
   // procedural asteroids) and its cached resources are shared across
   // selections, so dispose only detaches it from the scene (no
   // geometry/material disposal of the shared cache).
-  const buildBlenderAsteroidEntry = ({ url, label, dist, texSet }) => ({
+  const buildBlenderAsteroidEntry = ({ url, label, dist, texSet, tint = null }) => ({
     kind: 'blender',
     category: 'Baked Asteroids',
     label: () => label,
@@ -542,7 +723,7 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
       // next selection; GC collects the orphan), but the flag makes the
       // ordering explicit.
       let disposed = false;
-      loadBlenderAsteroidGlb(url, texSet).then((root) => {
+      loadBlenderAsteroidGlb(url, texSet, tint).then((root) => {
         if (!root || disposed) return; // load failed / non-browser / gone
         // Tag the subtree so the isolation pass never hides the GLB
         // meshes on a later activate round-trip.
@@ -564,8 +745,10 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
   });
 
   // v0.91.0 — space station 'Kestrel Deep' (hangar bay + habitat ring).
-  // The GLB is ~1270 u long, so the wrapper scales it to 8.5 % and the
-  // model is shifted so its hull centre sits on the turntable origin.
+  // The GLB is ~1270 u long, so the wrapper scales it to 3 % (38 u) and the
+  // model is shifted so its hull centre sits on the turntable origin. That
+  // keeps it readable both at its own default framing and at the orbit
+  // distance carried over from the previous object.
   const buildStationEntry = () => ({
     kind: 'station',
     category: 'Station',
@@ -573,7 +756,7 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     build: () => {
       const wrapper = new THREE.Group();
       wrapper.userData.showcaseEntry = true;
-      wrapper.scale.setScalar(0.085);
+      wrapper.scale.setScalar(0.03);
       scene.add(wrapper);
       let disposed = false;
       loadStationModel().then((root) => {
@@ -587,9 +770,9 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
       });
       return {
         root: wrapper,
-        dist: 82,
-        height: 24,
-        update: (dt) => { wrapper.rotation.y += dt * 0.12; },
+        dist: 36,
+        height: 12,
+        update: (dt) => { wrapper.rotation.y += dt * 0.16; },
         dispose: () => {
           disposed = true;
           scene.remove(wrapper);
@@ -599,20 +782,73 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     },
   });
 
-  // Catalogue order (grouped for the asset-viewer list): 3 ships, 8
-  // procedural asteroid shapes (× current texture set), 6 Blender-baked
-  // asteroids, 6 power-ups, then the station (appended so the existing
-  // entry indices stay stable).
+  // Catalogue order (grouped for the asset-viewer list, v0.92.x):
+  //   3 ships · 2 other GLBs (cover fighter/cruiser) ·
+  //   24 NASA asteroid variants (8 archetypes × 3) ·
+  //   8 procedural asteroid fallbacks (× current texture set) ·
+  //   6 legacy Blender-baked asteroids · 6 procedural power-ups +
+  //   1 laser GLB · 1 station.  Total: 51 entries.
   const catalogue = [
     ...SHIP_ENTRIES.map(buildShipEntry),
+    ...OTHER_GLB_ENTRIES.map((e) => buildGenericGlbEntry({ ...e, category: 'Other Models' })),
+    ...ASTEROID_SHAPE_ORDER.flatMap((_, shapeIndex) =>
+      Array.from({ length: NASA_VARIANT_COUNT }, (_, v) => buildNasaAsteroidEntry(shapeIndex, v))),
     ...ASTEROID_SHAPE_ORDER.map((_, i) => buildAsteroidEntry(i)),
     ...BLENDER_ASTEROID_ENTRIES.map(buildBlenderAsteroidEntry),
     ...POWERUP_TYPE_ORDER.map((t) => buildPowerupEntry(t)),
+    ...POWERUP_GLB_ENTRIES.map((e) => buildGenericGlbEntry({ ...e, category: 'Power-ups' })),
     buildStationEntry(),
   ];
   const getCount = () => catalogue.length;
 
   // ---- DOM overlay + asset list -----------------------------------------
+  // v0.95.1 — per-row copy icon in the asset list (Unreal-style), replacing
+  // the COPY button that sat in the bottom overlay label.
+  const COPY_ICON_SVG =
+    `<svg class="asset-viewer__copy-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">` +
+    `<rect x="5" y="5" width="8" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/>` +
+    `<path d="M3.5 11V4.2c0-.4.3-.7.7-.7H10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>` +
+    `</svg>`;
+  const CHECK_ICON_SVG =
+    `<svg class="asset-viewer__copy-check" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">` +
+    `<path d="M3 8.5l3.2 3.2L13 4.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>` +
+    `</svg>`;
+
+  // Copy helper: clipboard API with a hidden-textarea execCommand fallback.
+  function copyToClipboard(text, onDone) {
+    const fallback = () => {
+      if (typeof document === 'undefined' || !document.body) return false;
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-1000px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      if (typeof ta.select === 'function') ta.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch { ok = false; }
+      if (typeof ta.remove === 'function') ta.remove();
+      return ok;
+    };
+    const nav = typeof navigator !== 'undefined' ? navigator : null;
+    if (nav && nav.clipboard && typeof nav.clipboard.writeText === 'function') {
+      nav.clipboard.writeText(text).then(() => onDone && onDone(true), () => onDone && onDone(fallback()));
+    } else {
+      if (onDone) onDone(fallback());
+    }
+  }
+
+  function flashCopied(button) {
+    if (!button || !button.classList) return;
+    button.classList.add('asset-viewer__copy--done');
+    if (button._copyTimer) clearTimeout(button._copyTimer);
+    button._copyTimer = setTimeout(() => {
+      button.classList.remove('asset-viewer__copy--done');
+      button._copyTimer = null;
+    }, 1200);
+  }
+
   function buildSidebarHtml() {
     const categories = [];
     const byCategory = new Map();
@@ -631,7 +867,11 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
         const active = i === index;
         const cls = active ? 'asset-viewer__item asset-viewer__item--active' : 'asset-viewer__item';
         const currentAttr = active ? ' aria-current="true"' : '';
-        html += `<button type="button" class="${cls}" data-asset-index="${i}"${currentAttr}>${entry.label()}</button>`;
+        html += `<div class="asset-viewer__row">` +
+          `<button type="button" class="${cls}" data-asset-index="${i}"${currentAttr}>${entry.label()}</button>` +
+          `<button type="button" class="asset-viewer__copy" data-copy-index="${i}" title="Copy asset name" aria-label="Copy asset name">` +
+          COPY_ICON_SVG + CHECK_ICON_SVG +
+          `</button></div>`;
       }
     }
     return html;
@@ -642,6 +882,19 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     const prevScroll = typeof sidebar.scrollTop === 'number' ? sidebar.scrollTop : 0;
     sidebar.innerHTML = buildSidebarHtml();
     sidebar.scrollTop = prevScroll;
+    // v0.92.x — keep the selected entry visible when navigating with the
+    // arrow keys (the list is now longer than the viewport).
+    const activeEl = typeof sidebar.querySelector === 'function'
+      ? sidebar.querySelector('.asset-viewer__item--active')
+      : null;
+    if (activeEl && typeof sidebar.scrollTop === 'number' && typeof activeEl.offsetTop === 'number') {
+      const viewBottom = sidebar.scrollTop + (sidebar.clientHeight || 0);
+      if (activeEl.offsetTop < sidebar.scrollTop) {
+        sidebar.scrollTop = Math.max(0, activeEl.offsetTop - 8);
+      } else if (activeEl.offsetTop + (activeEl.offsetHeight || 0) > viewBottom) {
+        sidebar.scrollTop = activeEl.offsetTop + (activeEl.offsetHeight || 0) - (sidebar.clientHeight || 0) + 8;
+      }
+    }
   }
 
   function ensureOverlay() {
@@ -652,7 +905,10 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     overlay = document.createElement('div');
     overlay.className = 'showcase-overlay';
     overlay.innerHTML =
-      `<div class="showcase-overlay__label"></div>` +
+      `<div class="showcase-overlay__label">` +
+      `<span class="showcase-overlay__name" title="Selectable text"></span>` +
+      `<span class="showcase-overlay__count"></span>` +
+      `</div>` +
       `<div class="showcase-overlay__nav">` +
       `<span>←/→ asset</span><span>↑/↓ texture</span>` +
       `<span>drag orbit</span><span>wheel zoom</span><span>click list</span><span>F1 exit</span>` +
@@ -667,6 +923,16 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
         let el = e && e.target;
         while (el && el !== sidebar) {
           if (typeof el.getAttribute === 'function') {
+            // Copy icon: copies that row's name without selecting it.
+            const copyAttr = el.getAttribute('data-copy-index');
+            if (copyAttr != null) {
+              const next = Number(copyAttr);
+              if (Number.isInteger(next) && next >= 0 && next < getCount()) {
+                const btn = el;
+                copyToClipboard(catalogue[next].label(), () => flashCopied(btn));
+              }
+              return;
+            }
             const idxAttr = el.getAttribute('data-asset-index');
             if (idxAttr != null) {
               const next = Number(idxAttr);
@@ -686,11 +952,23 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
   let overlay = null;
   let sidebar = null;
 
+  // v0.95.0 — the asset name is copyable from the bottom overlay too: the
+  // name text is selectable, and copyLabel() copies the raw label (mixed
+  // case, without the "(n/51)" counter) so it can be pasted into a prompt.
+  function copyCurrentLabel() {
+    if (!current) return;
+    copyToClipboard(current.label);
+  }
+
   function updateOverlay() {
     if (overlay) {
-      const labelEl = overlay.querySelector('.showcase-overlay__label');
-      if (labelEl && current) {
-        labelEl.textContent = `${current.label}  (${index + 1}/${getCount()})`;
+      const nameEl = overlay.querySelector('.showcase-overlay__name');
+      const countEl = overlay.querySelector('.showcase-overlay__count');
+      if (nameEl && current) {
+        nameEl.textContent = current.label;
+      }
+      if (countEl && current) {
+        countEl.textContent = `(${index + 1}/${getCount()})`;
       }
     }
     renderSidebar();
@@ -726,6 +1004,27 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     visibilityBackup.clear();
   }
 
+  // v0.92.x — game meshes that attach AFTER activate() (the station GLB
+  // loads in the background, for example) rendered through the viewer.
+  // Re-scan every frame while active and hide anything that is not part of
+  // the current showcase entry and not a showcaseKeep backdrop object.
+  function enforceIsolation() {
+    scene.traverse((obj) => {
+      if (obj.userData?.showcaseEntry || obj.userData?.showcaseKeep) return;
+      if (obj.type === 'LOD') {
+        if (obj.visible) {
+          if (!visibilityBackup.has(obj)) visibilityBackup.set(obj, true);
+          obj.visible = false;
+        }
+        return;
+      }
+      if (!obj.isMesh && !obj.isPoints && !obj.isLine && !obj.isSprite) return;
+      if (!obj.visible) return;
+      if (!visibilityBackup.has(obj)) visibilityBackup.set(obj, true);
+      obj.visible = false;
+    });
+  }
+
   // ---- Object switching --------------------------------------------------
   function disposeCurrent() {
     if (current && current.dispose) {
@@ -735,6 +1034,8 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
   }
 
   function select() {
+    const entryChanged = index !== lastSelectedIndex;
+    lastSelectedIndex = index;
     disposeCurrent();
     const entry = catalogue[index];
     current = entry.build();
@@ -743,6 +1044,7 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     // function in the catalogue, current.label is the snapshot string).
     current.label = entry.label();
     if (!current.root) return;
+    enforceIsolation();
     // v0.72.3 — reset the orbit framing to the entry's default (so each
     // object is framed cleanly on selection), then apply. The user's
     // drag/zoom orbit is preserved for the CURRENT object until they
@@ -763,7 +1065,11 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
     // selection after activate (`justActivated`) or when the user's
     // reset-on-switch toggle is ON. Default (toggle OFF) keeps the
     // camera exactly where the user left it across switches.
-    if (justActivated || resetOrbitOnSwitch) {
+    // v0.92.x — switching to a different asset ALWAYS re-frames it: every
+    // entry carries its own dist/height, and keeping the previous orbit
+    // cropped most objects off-screen. The reset toggle still controls
+    // re-framing on in-place rebuilds (texture change).
+    if (justActivated || resetOrbitOnSwitch || entryChanged) {
       const dist = current.dist;
       const height = current.height;
       orbit.theta = Math.atan2(SUN_DIRECTION.x, SUN_DIRECTION.z);
@@ -859,6 +1165,7 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
 
   function update(dt) {
     if (!active) return;
+    enforceIsolation();
     if (!paused && current && current.update) current.update(dt);
     if (nebula && typeof nebula.update === 'function') nebula.update(camera, dt);
     if (updateLighting) updateLighting(dt, { x: 0, y: 0, z: 0 });
@@ -890,6 +1197,12 @@ export function createShowcase({ scene, camera, nebula, updateLighting, canvasRo
       category: e.category || 'Assets',
     })),
     getLabel: () => (current ? current.label : null),
+    // v0.95.0 — copy the current asset name (same path as the list copy icons).
+    copyLabel: () => {
+      if (!current) return null;
+      copyCurrentLabel();
+      return current.label;
+    },
     setIndex: (i) => { if (active) { index = ((i % getCount()) + getCount()) % getCount(); select(); } },
     // v0.72.3 — orbit introspection for automation (screenshot loop
     // can verify the camera moved) + the drag/zoom dev loop.

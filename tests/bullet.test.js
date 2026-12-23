@@ -225,3 +225,22 @@ test('forEachActive: iterates only over live bullets', () => {
   assert.equal(seen.length, 1);
   pool.dispose();
 });
+
+// ---- owner (v0.94.1) ----------------------------------------------------
+
+test('fire: stores the shooter as owner and clears it on despawn / expiry', () => {
+  const { pool } = makeBulletPool(4);
+  const owner = { id: 'ship' };
+  pool.fire({ origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: -1 }, owner });
+  let captured = null;
+  pool.forEachActive((b) => { captured = b; });
+  assert.equal(captured.owner, owner);
+  pool.despawn(0);
+  assert.equal(captured.owner, null, 'despawn clears owner');
+  pool.update(1); // cooldown over
+  pool.fire({ origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: -1 }, owner });
+  pool.update(1.6); // lifetime expires
+  assert.equal(pool.getActiveCount(), 0);
+  assert.equal(captured.owner, null, 'expiry clears owner');
+  pool.dispose();
+});

@@ -35,14 +35,11 @@ export {
   ASTEROID_SPAWN_TARGET_PER_CHUNK,
   ASTEROID_GAP,
   SPAWN_CLEAR_RADIUS,
-  // v0.90.0 — 12-band size ladder up to 30 000u + giant streaming layer.
+  // v0.92.0 — 12-band size ladder up to 30 000u + giant streaming layer.
   ASTEROID_SPAWN_BANDS,
   ASTEROID_FIELD_MAX_RADIUS,
   ASTEROID_GIANT_CLASSES,
   ASTEROID_GIANT_FILLS,
-  GIANT_MIN_RADIUS,
-  GIANT_FADE_INNER_FACTOR,
-  GIANT_FADE_OUTER_FACTOR,
   GIANT_STREAM_FACTOR,
   SPAWN_VOID_RADIUS,
   SPAWN_VOID_FADE,
@@ -88,7 +85,7 @@ export {
   // v0.87.0 — empty zone around the player's spawn point.
   spawnVoidFactor,
   generateChunk,
-  // v0.90.0 — giant bodies seen from a point (streaming layer for >300u).
+  // v0.92.0 — giant bodies seen from a point (streaming layer for >300u).
   collectGiantsNear,
   // v0.69.6 — shape-distribution SSOT (helpers; the enum + weight
   // table + validator are re-exported via the constants.js entry
@@ -127,3 +124,26 @@ export {
   distanceToStationAxis,
   stationBlocksSpawn,
 } from './station-footprint.js';
+
+// v0.96.0 — galaxy / star systems: deterministic systems on a sector grid,
+// celestial bodies per system, hyperjump targets (see galaxy.js).
+export {
+  HOME_SYSTEM,
+  HOME_SYSTEM_NAME,
+  HOME_SYSTEM_SEED,
+  HYPERJUMP_RANGE_SECTORS,
+  LIGHT_YEARS_PER_SECTOR,
+  SYSTEM_TYPES,
+  SYSTEM_TYPE_ORDER,
+  SYSTEM_TYPE_WEIGHTS,
+  SYSTEM_TYPE_LABELS,
+  SYSTEM_TYPE_DESCRIPTIONS,
+} from './galaxy-constants.js';
+export {
+  hashSystem,
+  systemKey,
+  generateSystemName,
+  getSystem,
+  getJumpTargets,
+  minBodySurfaceDistance,
+} from './galaxy.js';

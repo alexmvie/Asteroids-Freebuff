@@ -38,6 +38,12 @@ import {
   ASTEROID_SPAWN_CLASSES,
   MAX_ASTEROID_RADIUS,
   validateSpawnShares,
+  // v0.92.0 — 12-band ladder up to 30 000u + giant streaming layer.
+  ASTEROID_SPAWN_BANDS,
+  ASTEROID_GIANT_CLASSES,
+  ASTEROID_FIELD_MAX_RADIUS,
+  collectGiantsNear,
+  GIANT_STREAM_FACTOR,
 } from '../src/world/index.js';
 
 // ---------------------------------------------------------------------------
@@ -306,17 +312,29 @@ test('v0.87.0 — the player spawns inside an empty zone of the field', () => {
   assert.ok(outside > 10, `the field must still exist outside the void, got ${outside}`);
 });
 
-test('v0.87.0 — the distance fade ends at the nearest streaming-bubble edge', () => {
-  // A body enters/leaves the field at the bubble edge, and the closest
-  // that edge can be is BUBBLE_RADIUS_CHUNKS * CHUNK_SIZE behind the ship
-  // (the ship sits at the far end of its own chunk). The fade must be
-  // finished there, otherwise a 300u rock pops in or out of view.
-  assert.equal(ASTEROID_FADE_END_DISTANCE, BUBBLE_RADIUS_CHUNKS * CHUNK_SIZE);
+test('v0.95.2 — the distance fade ends before a body can enter or leave the streaming bubble', () => {
+  // A chunk column is added the instant the ship crosses a chunk border;
+  // the closest that new column can ever be is BUBBLE_RADIUS_CHUNKS *
+  // CHUNK_SIZE from the ship. A 300u body in it has its SURFACE that much
+  // closer, so the fade (measured on surface distance) must be at zero by
+  // `bubble edge - ASTEROID_FIELD_MAX_RADIUS`. Otherwise a body spawns
+  // inside the fog-visible range and pops / grows in.
+  assert.equal(
+    ASTEROID_FADE_END_DISTANCE + ASTEROID_FIELD_MAX_RADIUS,
+    BUBBLE_RADIUS_CHUNKS * CHUNK_SIZE,
+  );
   assert.ok(ASTEROID_FADE_START_DISTANCE < ASTEROID_FADE_END_DISTANCE);
   assert.ok(
     ASTEROID_FADE_END_DISTANCE - ASTEROID_FADE_START_DISTANCE >= 100,
     'the fade band must be wide enough to stay smooth at MAX_SPEED (200u/s)',
   );
+  // The band must sit where the FogExp2(0.0018) hides it: at most ~2 % of
+  // the light may pass at the full-size edge, and the spawn edge (1600u)
+  // must be effectively opaque.
+  const transmittance = (d) => Math.exp(-((0.0018 * d) ** 2));
+  assert.ok(transmittance(ASTEROID_FADE_END_DISTANCE) < 0.01, 'fade end is fog-obscured');
+  assert.ok(transmittance(ASTEROID_FADE_START_DISTANCE) < 0.03, 'fade start is fog-obscured');
+  assert.ok(transmittance(BUBBLE_RADIUS_CHUNKS * CHUNK_SIZE) < 0.001, 'spawn edge is fog-opaque');
 });
 
 test('generateChunk: asteroid positions are inside the chunk', () => {
@@ -363,22 +381,56 @@ test('radiusInBand: monotonic, inside the band, biased toward the small end', ()
   assert.equal(radiusInBand(0.5, undefined, undefined), MIN_ASTEROID_RADIUS);
 });
 
-test('v0.86.0 — spawn band shares sum to 100 and the biggest rock is 100x ship', () => {
+test('v0.92.0 — size ladder: 12 bands chain 6u..30 000u, top = 100x the old 300u ceiling', () => {
   assert.equal(validateSpawnShares(), true, 'band shares must total 100 %');
   assert.equal(validateSpawnShares([{ share: 60 }, { share: 39 }]), false);
-  assert.equal(MAX_ASTEROID_RADIUS, 300, 'the titan ceiling is 100 x SHIP_RADIUS (3.0)');
+  assert.equal(MAX_ASTEROID_RADIUS, 30000, 'the top giant is 100 x the old 300u ceiling (100 x 300 = 30 000)');
+  assert.equal(ASTEROID_FIELD_MAX_RADIUS, 300, 'chunk-streamed field tops out at the old 300u ceiling');
+  assert.equal(ASTEROID_SPAWN_BANDS.length, 12, '6 field + 6 giant bands');
+  assert.equal(ASTEROID_SPAWN_CLASSES.length, 6);
+  assert.equal(ASTEROID_GIANT_CLASSES.length, 6);
   assert.equal(ASTEROID_SPAWN_CLASSES[ASTEROID_SPAWN_CLASSES.length - 1].maxRadius, 300);
-  // Smallest band starts at the 2x-ship floor and the bands chain upward.
-  assert.equal(ASTEROID_SPAWN_CLASSES[0].minRadius, MIN_ASTEROID_RADIUS);
-  for (let i = 1; i < ASTEROID_SPAWN_CLASSES.length; i++) {
-    assert.ok(
-      ASTEROID_SPAWN_CLASSES[i].minRadius >= ASTEROID_SPAWN_CLASSES[i - 1].maxRadius - 1e-9,
-      'bands must not overlap',
-    );
+  assert.equal(ASTEROID_GIANT_CLASSES[ASTEROID_GIANT_CLASSES.length - 1].maxRadius, MAX_ASTEROID_RADIUS);
+  for (const c of ASTEROID_SPAWN_CLASSES) assert.equal(c.giant, false);
+  for (const c of ASTEROID_GIANT_CLASSES) assert.equal(c.giant, true);
+  // Smallest band starts at the 2x-ship floor; all 12 bands chain without
+  // gaps or overlaps all the way to 30 000u.
+  const ladder = [...ASTEROID_SPAWN_BANDS];
+  assert.equal(ladder[0].minRadius, MIN_ASTEROID_RADIUS);
+  assert.equal(ladder[ladder.length - 1].maxRadius, MAX_ASTEROID_RADIUS);
+  for (let i = 1; i < ladder.length; i++) {
+    assert.ok(ladder[i].minRadius >= ladder[i - 1].maxRadius - 1e-9, 'bands must not overlap');
+    assert.ok(ladder[i].minRadius <= ladder[i - 1].maxRadius + 1e-9, 'bands must chain without gaps');
+  }
+  // Small-heavy: field acceptance budgets and giant density shares both
+  // fall with size.
+  const fieldBands = ladder.filter((b) => !b.giant);
+  const giantBands = ladder.filter((b) => b.giant);
+  for (let i = 1; i < fieldBands.length; i++) {
+    assert.ok(fieldBands[i].share < fieldBands[i - 1].share,
+      `field band ${i} must be rarer than field band ${i - 1}`);
+  }
+  for (let i = 1; i < giantBands.length; i++) {
+    assert.ok(giantBands[i].giantShare < giantBands[i - 1].giantShare,
+      `giant band ${i} must be rarer than giant band ${i - 1}`);
+  }
+  const giantShareSum = giantBands.reduce((a, b) => a + b.giantShare, 0);
+  assert.ok(Math.abs(giantShareSum - 100) < 1e-6, `giant density shares sum to ${giantShareSum}`);
+  // The giantShare column is the REAL density split: fill / pitch^2.
+  const dens = ASTEROID_GIANT_CLASSES.map((c) => c.fill / (c.pitch * c.pitch));
+  const densSum = dens.reduce((a, b) => a + b, 0);
+  ASTEROID_GIANT_CLASSES.forEach((c, i) => {
+    assert.ok(Math.abs((dens[i] / densSum) * 100 - c.giantShare) < 0.01,
+      `giant band ${i}: giantShare ${c.giantShare} does not match fill/pitch^2`);
+  });
+  // Gradations, not one jump: every band spans 1.4x..2.4x.
+  for (const b of ladder) {
+    const ratio = b.maxRadius / b.minRadius;
+    assert.ok(ratio >= 1.4 && ratio <= 2.4, `band ${b.minRadius}..${b.maxRadius}: ratio ${ratio.toFixed(2)}`);
   }
 });
 
-test('v0.86.0 — every radius sits in a spawn band and the field spans 6u..300u', () => {
+test('v0.92.0 — every field radius sits in a field band and the field spans 6u..300u', () => {
   const all = [];
   for (let cx = -3; cx <= 3; cx++) {
     for (let cz = -3; cz <= 3; cz++) {
@@ -396,8 +448,8 @@ test('v0.86.0 — every radius sits in a spawn band and the field spans 6u..300u
     );
     assert.ok(band, `${a.id}: ${a.radius}u is outside every spawn band`);
     assert.equal(a.size, sizeForRadius(a.radius), `${a.id}: size does not match radius`);
-    assert.ok(a.radius >= MIN_ASTEROID_RADIUS && a.radius <= MAX_ASTEROID_RADIUS,
-      `${a.id}: ${a.radius}u outside the global 6..300u range`);
+    assert.ok(a.radius >= MIN_ASTEROID_RADIUS && a.radius <= ASTEROID_FIELD_MAX_RADIUS,
+      `${a.id}: ${a.radius}u outside the field 6..300u range`);
     if (a.radius < min) min = a.radius;
     if (a.radius > max) max = a.radius;
   }
@@ -766,15 +818,20 @@ test('SHAPE_TYPES: enum has the 8 real-body shapes with frozen string IDs', () =
   assert.equal(Object.keys(SHAPE_TYPES).length, 8, 'enum has exactly 8 shapes');
 });
 
-test('SHAPE_WEIGHTS: target distribution (14/18/13/13/14/9/10/9) sums to 100', () => {
-  assert.equal(SHAPE_WEIGHTS.spinning_top, 14, 'spinning_top: 14%');
-  assert.equal(SHAPE_WEIGHTS.cratered_potato, 18, 'cratered: 18%');
-  assert.equal(SHAPE_WEIGHTS.rubble_pile, 13, 'rubble_pile: 13%');
-  assert.equal(SHAPE_WEIGHTS.elongated_potato, 13, 'elongated: 13%');
-  assert.equal(SHAPE_WEIGHTS.craggy_rock, 14, 'craggy: 14%');
-  assert.equal(SHAPE_WEIGHTS.comet_nucleus, 9, 'comet_nucleus: 9%');
-  assert.equal(SHAPE_WEIGHTS.contact_binary, 10, 'contact_binary: 10%');
-  assert.equal(SHAPE_WEIGHTS.dwarf_planet, 9, 'dwarf_planet: 9%');
+test('SHAPE_WEIGHTS: v0.92.0 non-spherical distribution (8/10/16/18/20/12/12/4) sums to 100', () => {
+  assert.equal(SHAPE_WEIGHTS.spinning_top, 8, 'spinning_top: 8%');
+  assert.equal(SHAPE_WEIGHTS.cratered_potato, 10, 'cratered: 10%');
+  assert.equal(SHAPE_WEIGHTS.rubble_pile, 16, 'rubble_pile: 16%');
+  assert.equal(SHAPE_WEIGHTS.elongated_potato, 18, 'elongated: 18%');
+  assert.equal(SHAPE_WEIGHTS.craggy_rock, 20, 'craggy: 20%');
+  assert.equal(SHAPE_WEIGHTS.comet_nucleus, 12, 'comet_nucleus: 12%');
+  assert.equal(SHAPE_WEIGHTS.contact_binary, 12, 'contact_binary: 12%');
+  assert.equal(SHAPE_WEIGHTS.dwarf_planet, 4, 'dwarf_planet: 4%');
+  // The bulk of the field must be non-spherical shapes (rubble piles,
+  // elongated / craggy / comet / contact bodies) — only the three roundish
+  // archetypes stay in the pool, together under a quarter of the field.
+  const roundish = SHAPE_WEIGHTS.spinning_top + SHAPE_WEIGHTS.cratered_potato + SHAPE_WEIGHTS.dwarf_planet;
+  assert.ok(roundish <= 25, `roundish shapes are ${roundish}% of the field (max 25%)`);
   // validateShapeWeights is a guard helper; default arg = SHAPE_WEIGHTS.
   assert.equal(validateShapeWeights(), true, 'SHAPE_WEIGHTS sums to 100');
   // Custom-argument test: a malformed table is rejected.
@@ -799,24 +856,24 @@ test('pickShapeType: boundary r-values pick the expected bucket', () => {
   // r=74.99/100 ≈ 0.7499 → elongated cumulative = 75, 74.99<75 → elongated.
   // r=75/100 = 0.75 → cum after [spinning, cratered, rubble, elongated] = 75, 75<75 false → craggy.
   // r=99.99/100 ≈ 0.9999 → craggy cumulative = 100, 99.99<100 → craggy.
-  // v0.82.0 buckets: [14, 18, 13, 13, 14, 9, 10, 9] → cumulative
-  // 14 / 32 / 45 / 58 / 72 / 81 / 91 / 100.
+  // v0.92.0 buckets: [8, 10, 16, 18, 20, 12, 12, 4] → cumulative
+  // 8 / 18 / 34 / 52 / 72 / 84 / 96 / 100.
   const cases = [
     { r: 0.0, expected: 'spinning_top' },
-    { r: 0.1399, expected: 'spinning_top' },
-    { r: 0.14, expected: 'cratered_potato' },
-    { r: 0.3199, expected: 'cratered_potato' },
-    { r: 0.32, expected: 'rubble_pile' },
-    { r: 0.4499, expected: 'rubble_pile' },
-    { r: 0.45, expected: 'elongated_potato' },
-    { r: 0.5799, expected: 'elongated_potato' },
-    { r: 0.581, expected: 'craggy_rock' },
+    { r: 0.0799, expected: 'spinning_top' },
+    { r: 0.08, expected: 'cratered_potato' },
+    { r: 0.1799, expected: 'cratered_potato' },
+    { r: 0.18, expected: 'rubble_pile' },
+    { r: 0.3399, expected: 'rubble_pile' },
+    { r: 0.34, expected: 'elongated_potato' },
+    { r: 0.5199, expected: 'elongated_potato' },
+    { r: 0.52, expected: 'craggy_rock' },
     { r: 0.7199, expected: 'craggy_rock' },
     { r: 0.72, expected: 'comet_nucleus' },
-    { r: 0.8099, expected: 'comet_nucleus' },
-    { r: 0.81, expected: 'contact_binary' },
-    { r: 0.9099, expected: 'contact_binary' },
-    { r: 0.91, expected: 'dwarf_planet' },
+    { r: 0.8399, expected: 'comet_nucleus' },
+    { r: 0.84, expected: 'contact_binary' },
+    { r: 0.9599, expected: 'contact_binary' },
+    { r: 0.96, expected: 'dwarf_planet' },
     { r: 0.999, expected: 'dwarf_planet' },
   ];
   for (const { r, expected } of cases) {
@@ -934,4 +991,70 @@ test('generateChunk: deterministic — same id → identical chunk (shape field 
   const a = generateChunk(id);
   const b = generateChunk(id);
   assert.deepEqual(a, b);
+});
+
+test('v0.92.0 — collectGiantsNear: deterministic, giant-only, inside the stream radius', () => {
+  const a = collectGiantsNear({ systemSeed: INITIAL_SYSTEM_SEED, x: 0, z: 0 });
+  const b = collectGiantsNear({ systemSeed: INITIAL_SYSTEM_SEED, x: 0, z: 0 });
+  assert.deepEqual(a, b, 'giant lookup is deterministic');
+  assert.ok(a.length >= 1, 'at least one giant is visible from the origin');
+  assert.ok(a.some((g) => g.radius > 14000), 'a 100x giant (14 000..30 000u) is visible from the spawn point');
+  for (const g of a) {
+    assert.equal(g.giant, true);
+    assert.ok(g.radius > ASTEROID_FIELD_MAX_RADIUS && g.radius <= MAX_ASTEROID_RADIUS,
+      `${g.id}: ${g.radius}u is not a giant band radius`);
+    assert.ok(Object.prototype.hasOwnProperty.call(SHAPE_WEIGHTS, g.shape), `${g.id}: bad shape ${g.shape}`);
+    const d = Math.hypot(g.position.x, g.position.z);
+    assert.ok(d <= GIANT_STREAM_FACTOR * g.radius + 1e-6,
+      `${g.id}: streamed at ${(d / g.radius).toFixed(2)}R (max ${GIANT_STREAM_FACTOR}R)`);
+    assert.ok(g.spin > 0 && g.spin <= 0.8 * 0.15 + 1e-9,
+      `${g.id}: giants spin slowly (${g.spin})`);
+  }
+  // A wider factor only adds bodies and reaches the multi-km bands.
+  const wide = collectGiantsNear({ systemSeed: INITIAL_SYSTEM_SEED, x: 0, z: 0, factor: 30 });
+  assert.ok(wide.length > a.length, 'a wider factor sees more giants');
+  assert.ok(wide.some((g) => g.radius > 3000), 'the giant ladder includes multi-km bodies');
+  assert.throws(() => collectGiantsNear({}), /systemSeed/);
+});
+
+test('v0.92.0 — giants never overlap each other or field bodies (surface gap >= ASTEROID_GAP)', () => {
+  const giants = collectGiantsNear({ systemSeed: INITIAL_SYSTEM_SEED, x: 0, z: 0, factor: 30 });
+  assert.ok(giants.length > 0);
+  for (let i = 0; i < giants.length; i++) {
+    for (let j = i + 1; j < giants.length; j++) {
+      const g1 = giants[i];
+      const g2 = giants[j];
+      const gap = Math.hypot(g1.position.x - g2.position.x, g1.position.z - g2.position.z) - g1.radius - g2.radius;
+      assert.ok(gap >= ASTEROID_GAP - 1e-6, `${g1.id} / ${g2.id}: giant gap ${gap.toFixed(2)}u`);
+    }
+  }
+  const field = [];
+  for (let cx = -4; cx <= 4; cx++) {
+    for (let cz = -4; cz <= 4; cz++) {
+      for (const f of generateChunk({ cx, cz, systemSeed: INITIAL_SYSTEM_SEED }).asteroids) field.push(f);
+    }
+  }
+  assert.ok(field.length > 200, `expected a dense bubble field, got ${field.length}`);
+  let minGap = Infinity;
+  for (const f of field) {
+    const surface = Math.hypot(f.position.x, f.position.z) - f.radius;
+    assert.ok(surface >= SPAWN_VOID_RADIUS - 1e-6, `${f.id} surface ${surface.toFixed(1)}u inside the spawn void`);
+    for (const g of giants) {
+      const gap = Math.hypot(f.position.x - g.position.x, f.position.z - g.position.z) - f.radius - g.radius;
+      if (gap < minGap) minGap = gap;
+      assert.ok(gap >= ASTEROID_GAP - 1e-6, `${f.id} sits inside giant ${g.id}: gap ${gap.toFixed(2)}u`);
+    }
+  }
+  let minFieldGap = Infinity;
+  for (let i = 0; i < field.length; i++) {
+    const f = field[i];
+    for (let j = i + 1; j < field.length; j++) {
+      const o = field[j];
+      const gap = Math.hypot(f.position.x - o.position.x, f.position.z - o.position.z) - f.radius - o.radius;
+      if (gap < minFieldGap) minFieldGap = gap;
+      assert.ok(gap >= ASTEROID_GAP - 1e-6, `${f.id} / ${o.id}: field gap ${gap.toFixed(2)}u`);
+    }
+  }
+  assert.ok(minGap >= ASTEROID_GAP - 1e-6, `closest field-to-giant gap is ${minGap.toFixed(2)}u`);
+  assert.ok(minFieldGap >= ASTEROID_GAP - 1e-6, `closest field-to-field gap is ${minFieldGap.toFixed(2)}u`);
 });

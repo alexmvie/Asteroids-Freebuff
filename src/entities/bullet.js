@@ -12,8 +12,10 @@ import { Color, Mesh, MeshBasicMaterial, SphereGeometry } from 'three';
  *   - `BULLET_RADIUS`        collision radius (for narrow-phase; default 0.15)
  *
  * Public API:
- *   - `bullets.fire({ origin, direction, speed? })` → fired bullet index, or
- *     `-1` if on cooldown, no inactive slot, or missing args.
+ *   - `bullets.fire({ origin, direction, speed?, owner? })` → fired bullet
+ *     index, or `-1` if on cooldown, no inactive slot, or missing args.
+ *     v0.94.1 — `owner` is the ship that fired the bullet; the bullet↔ship
+ *     collision skips it, because a bullet spawns inside the shooter.
  *   - `bullets.update(dt)`            advance physics + despawn by lifetime
  *   - `bullets.dispose()`             release geometry + material + meshes
  *   - `bullets.getActiveCount()`      number of live bullets right now
@@ -53,6 +55,7 @@ export function createBulletPool({ scene, capacity = 64 } = {}) {
       velocity: { x: 0, y: 0, z: 0 },
       age: 0,
       lifetime: 0,
+      owner: null,
     };
   }
 
@@ -76,10 +79,11 @@ export function createBulletPool({ scene, capacity = 64 } = {}) {
    *   origin: { x: number, y: number, z: number },
    *   direction: { x: number, y: number, z: number },
    *   speed?: number,
+   *   owner?: object | null,
    * }} opts
    * @returns {number}
    */
-  function fire({ origin, direction, speed = 400 } = {}) {
+  function fire({ origin, direction, speed = 400, owner = null } = {}) {
     if (cooldownRemaining > 0) return -1;
     if (!origin || typeof origin.x !== 'number') return -1;
     if (!direction || typeof direction.x !== 'number') return -1;
@@ -101,6 +105,7 @@ export function createBulletPool({ scene, capacity = 64 } = {}) {
     b.velocity.z = direction.z * inv * speed;
     b.age = 0;
     b.lifetime = BULLET_LIFETIME_S;
+    b.owner = owner || null;
     b.mesh.position.set(b.position.x, b.position.y, b.position.z);
     b.mesh.visible = true;
 
@@ -128,6 +133,7 @@ export function createBulletPool({ scene, capacity = 64 } = {}) {
       if (b.age >= b.lifetime) {
         b.active = false;
         b.mesh.visible = false;
+        b.owner = null;
         continue;
       }
 
@@ -150,6 +156,7 @@ export function createBulletPool({ scene, capacity = 64 } = {}) {
     const b = pool[index];
     b.active = false;
     b.mesh.visible = false;
+    b.owner = null;
   }
 
   /**
@@ -161,6 +168,7 @@ export function createBulletPool({ scene, capacity = 64 } = {}) {
       const b = pool[i];
       b.active = false;
       b.mesh.visible = false;
+      b.owner = null;
       scene.remove(b.mesh);
     }
     geometry.dispose();

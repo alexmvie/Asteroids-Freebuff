@@ -1,183 +1,185 @@
 {
  "lodTris": [
-  280,
-  1100,
-  4000,
-  10000
+  256,
+  1088,
+  3968,
+  10176
  ],
  "archetypes": [
   {
    "shape": "spinning_top",
-   "source": "Bennu (OSIRIS-REx OLA v21)",
+   "source": "Blender baked recipe (LOLA DEM + lunar albedo)",
    "file": "asteroid-spinning_top.glb",
-   "bytes": 1288576,
+   "bytes": 2426372,
    "variants": 3,
    "lods": [
-    280,
-    1100,
-    4000,
-    10000
+    256,
+    1088,
+    3968,
+    10176
    ],
    "materials": 3,
    "albedoPx": [
-    512,
-    256
+    1024,
+    512
    ],
    "normalPx": [
-    512,
-    512
-   ]
-  },
-  {
-   "shape": "rubble_pile",
-   "source": "Itokawa (Hayabusa)",
-   "file": "asteroid-rubble_pile.glb",
-   "bytes": 277856,
-   "variants": 3,
-   "lods": [
-    280,
-    1100,
-    4000
-   ],
-   "materials": 3,
-   "albedoPx": [
-    512,
-    256
-   ],
-   "normalPx": [
-    512,
-    512
-   ]
-  },
-  {
-   "shape": "elongated_potato",
-   "source": "Eros (NEAR Shoemaker)",
-   "file": "asteroid-elongated_potato.glb",
-   "bytes": 247936,
-   "variants": 3,
-   "lods": [
-    280,
-    1100,
-    4000
-   ],
-   "materials": 3,
-   "albedoPx": [
-    512,
-    256
-   ],
-   "normalPx": [
-    512,
-    512
-   ]
-  },
-  {
-   "shape": "craggy_rock",
-   "source": "Phobos (Mars Express)",
-   "file": "asteroid-craggy_rock.glb",
-   "bytes": 1104908,
-   "variants": 3,
-   "lods": [
-    280,
-    1100,
-    4000,
-    10000
-   ],
-   "materials": 3,
-   "albedoPx": [
-    512,
-    256
-   ],
-   "normalPx": [
-    512,
-    512
+    1024,
+    1024
    ]
   },
   {
    "shape": "cratered_potato",
-   "source": "Vesta (Dawn)",
+   "source": "Blender baked recipe (LOLA DEM + lunar albedo)",
    "file": "asteroid-cratered_potato.glb",
-   "bytes": 1181776,
+   "bytes": 2429156,
    "variants": 3,
    "lods": [
-    280,
-    1100,
-    4000,
-    10000
+    256,
+    1088,
+    3968,
+    10176
    ],
    "materials": 3,
    "albedoPx": [
-    512,
-    256
+    1024,
+    512
    ],
    "normalPx": [
-    512,
+    1024,
+    1024
+   ]
+  },
+  {
+   "shape": "rubble_pile",
+   "source": "Blender baked recipe (LOLA DEM + lunar albedo)",
+   "file": "asteroid-rubble_pile.glb",
+   "bytes": 2515908,
+   "variants": 3,
+   "lods": [
+    256,
+    1088,
+    3968,
+    10176
+   ],
+   "materials": 3,
+   "albedoPx": [
+    1024,
     512
+   ],
+   "normalPx": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "shape": "elongated_potato",
+   "source": "Blender baked recipe (LOLA DEM + lunar albedo)",
+   "file": "asteroid-elongated_potato.glb",
+   "bytes": 2377192,
+   "variants": 3,
+   "lods": [
+    256,
+    1088,
+    3968,
+    10176
+   ],
+   "materials": 3,
+   "albedoPx": [
+    1024,
+    512
+   ],
+   "normalPx": [
+    1024,
+    1024
+   ]
+  },
+  {
+   "shape": "craggy_rock",
+   "source": "Blender baked recipe (LOLA DEM + lunar albedo)",
+   "file": "asteroid-craggy_rock.glb",
+   "bytes": 2504844,
+   "variants": 3,
+   "lods": [
+    256,
+    1088,
+    3968,
+    10176
+   ],
+   "materials": 3,
+   "albedoPx": [
+    1024,
+    512
+   ],
+   "normalPx": [
+    1024,
+    1024
    ]
   },
   {
    "shape": "comet_nucleus",
-   "source": "67P/Churyumov-Gerasimenko (Rosetta)",
+   "source": "Blender baked recipe (LOLA DEM + lunar albedo)",
    "file": "asteroid-comet_nucleus.glb",
-   "bytes": 1146148,
+   "bytes": 2479100,
    "variants": 3,
    "lods": [
-    280,
-    1100,
-    4000,
-    10000
+    256,
+    1088,
+    3968,
+    10176
    ],
    "materials": 3,
    "albedoPx": [
-    512,
-    256
+    1024,
+    512
    ],
    "normalPx": [
-    512,
-    512
+    1024,
+    1024
    ]
   },
   {
    "shape": "contact_binary",
-   "source": "4179 Toutatis (Goldstone radar)",
+   "source": "Blender baked recipe (LOLA DEM + lunar albedo)",
    "file": "asteroid-contact_binary.glb",
-   "bytes": 1068028,
+   "bytes": 2603204,
    "variants": 3,
    "lods": [
-    280,
-    1100,
-    4000,
-    10000
+    256,
+    1088,
+    3968,
+    10176
    ],
    "materials": 3,
    "albedoPx": [
-    512,
-    256
+    1024,
+    512
    ],
    "normalPx": [
-    512,
-    512
+    1024,
+    1024
    ]
   },
   {
    "shape": "dwarf_planet",
-   "source": "Ceres (Dawn)",
+   "source": "Blender baked recipe (LOLA DEM + lunar albedo)",
    "file": "asteroid-dwarf_planet.glb",
-   "bytes": 1149812,
+   "bytes": 2509120,
    "variants": 3,
    "lods": [
-    280,
-    1100,
-    4000,
-    10000
+    256,
+    1088,
+    3968,
+    10176
    ],
    "materials": 3,
    "albedoPx": [
-    512,
-    256
+    1024,
+    512
    ],
    "normalPx": [
-    512,
-    512
+    1024,
+    1024
    ]
   }
  ]

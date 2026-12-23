@@ -251,6 +251,21 @@ export function createSpaceLighting() {
     }
   }
 
+  /**
+   * v0.96.0 — recolour the star rig for the current star system (galaxy
+   * layer) and hide the sun mesh in black-hole systems. Only the colour
+   * changes; intensities stay as tuned.
+   *
+   * @param {{ color?: number, visible?: boolean }} [opts]
+   */
+  function setStarVisual({ color = SUN_COLOR, visible = true } = {}) {
+    sunMesh.visible = visible !== false;
+    const c = typeof color === 'number' ? color : SUN_COLOR;
+    sunMesh.material.color.setHex(c);
+    directionalLight.color.setHex(c);
+    pointLight.color.setHex(c);
+  }
+
   // ---- Dispose ----------------------------------------------------------
   // Release geometries + materials. Lights themselves are cheap (no
   // GPU resources beyond the shadow map, which GC handles).
@@ -271,6 +286,7 @@ export function createSpaceLighting() {
     ambientLight,
     update,
     setShadowRange,
+    setStarVisual,
     dispose,
   };
 }

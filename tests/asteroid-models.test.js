@@ -146,15 +146,54 @@ function makeFakeLibrary(variants = 3, levels = 4) {
   };
 }
 
-test('pickAsteroidVariant: stable per seed, jitter bounded', () => {
+test('pickAsteroidVariant: stable per seed, non-spherical jitter, longest axis = 1', () => {
   const lib = makeFakeLibrary();
   const a = pickAsteroidVariant(lib, { seed: 999 });
   const b = pickAsteroidVariant(lib, { seed: 999 });
   assert.equal(a.lods, b.lods);
   assert.equal(a.material, b.material); // per-variant material follows the variant
-  assert.ok(a.jitter.sx > 0.8 && a.jitter.sx < 1.2);
-  assert.ok(a.jitter.sy > 0.8 && a.jitter.sy < 1.2);
+  for (const s of [a.jitter.sx, a.jitter.sy, a.jitter.sz]) {
+    assert.ok(s > 0.5 && s <= 1 + 1e-9, `axis ${s} out of range`);
+  }
+  assert.ok(Math.abs(Math.max(a.jitter.sx, a.jitter.sy, a.jitter.sz) - 1) < 1e-9);
   assert.ok(a.jitter.tilt instanceof THREE.Quaternion);
+  // v0.92.0 — the stretch must be visible: most bodies are clearly
+  // non-spherical (shortest axis below 0.8 of the longest).
+  let stretched = 0;
+  for (let seed = 0; seed < 100; seed++) {
+    const p = pickAsteroidVariant(lib, { seed });
+    if (Math.min(p.jitter.sx, p.jitter.sy, p.jitter.sz) < 0.8) stretched++;
+  }
+  assert.ok(stretched >= 30, `only ${stretched}/100 bodies are visibly non-spherical`);
+});
+
+test('v0.97.0 — giant bodies: one finest-LOD mesh, shared fogged opaque material, no shadows', () => {
+  const lib = makeFakeLibrary();
+  const spec = { seed: 4242, radius: 5000, shape: 'spinning_top', giant: true };
+  const picked = pickAsteroidVariant(lib, spec);
+  const group = buildAsteroidFromLibrary({ lib, spec });
+  assert.ok(group);
+  assert.equal(group.userData.giant, true);
+  assert.equal(group.userData.sharedAssets, true);
+  const levels = group.userData.lod.levels;
+  assert.equal(levels.length, 1, 'giants never switch LOD');
+  const mesh = levels[0].object;
+  assert.equal(mesh.geometry, picked.lods[picked.lods.length - 1], 'uses the finest baked LOD');
+  assert.equal(mesh.castShadow, false);
+  assert.equal(mesh.material, picked.material, 'giants share the field material (no clone)');
+  assert.notEqual(mesh.material.fog, false, 'giant uses the scene fog');
+  assert.notEqual(mesh.material.transparent, true, 'giant is opaque');
+  assert.equal(mesh.material.opacity, 1);
+  assert.equal(group.userData.ownedMaterial, undefined, 'giants own no material');
+  assert.ok(Math.abs(group.scale.x - 5000 * picked.jitter.sx) < 1e-6);
+  // A radius above the 300u field ceiling is a giant even without the flag.
+  const g2 = buildAsteroidFromLibrary({ lib, spec: { seed: 5, radius: 301, shape: 'spinning_top' } });
+  assert.equal(g2.userData.giant, true);
+  // Normal bodies keep the shared material and the lazy LOD ladder.
+  const normal = buildAsteroidFromLibrary({ lib, spec: { seed: 5, radius: 20, shape: 'spinning_top' } });
+  assert.equal(normal.userData.giant, undefined);
+  assert.equal(normal.userData.ownedMaterial, undefined);
+  assert.ok(normal.userData.lod.levels.length >= 2);
 });
 
 test('v0.89.0: model scale never exceeds spec.radius (edge shots reach the rim)', () => {

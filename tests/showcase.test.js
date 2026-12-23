@@ -43,9 +43,9 @@ function makeHarness() {
   return { scene, camera, showcase, gameMesh, keepMesh };
 }
 
-test('Asset Viewer: catalogue has all 24 game objects in stable order', () => {
+test('Asset Viewer: catalogue has all 51 assets in stable order', () => {
   const { showcase } = makeHarness();
-  assert.equal(showcase.getCount(), 24);
+  assert.equal(showcase.getCount(), 51);
 
   const labels = [];
   showcase.activate();
@@ -55,40 +55,49 @@ test('Asset Viewer: catalogue has all 24 game objects in stable order', () => {
   }
   showcase.deactivate();
 
-  // v0.90.0 — grouped for the asset list: 3 ships (player + 2 recoloured
-  // pirate hulls), 8 procedural asteroid shapes (texture 1), 6 Blender-
-  // baked asteroids, 6 power-ups.
+  // v0.92.x — grouped for the asset list: 3 ships, 2 other GLBs (cover
+  // fighter / cruiser), 24 NASA asteroid variants (8 archetypes ×
+  // 3 variants — the real in-game models), 8 procedural fallbacks (texture
+  // 1), 6 legacy Blender bakes, 6 procedural power-ups + 1 laser GLB, and
+  // the station.
   assert.equal(labels[0], 'Player Ship · Skyfighter');
   assert.equal(labels[1], 'Pirate Ship · Crimson Raider');
   assert.equal(labels[2], 'Pirate Ship · Violet Marauder');
-  assert.equal(labels[3], 'Asteroid · Spinning Top (Bennu/Ryugu) · Texture 1/5');
-  assert.equal(labels[4], 'Asteroid · Cratered Potato · Texture 1/5');
-  assert.equal(labels[5], 'Asteroid · Rubble Pile (Itokawa) · Texture 1/5');
-  assert.equal(labels[6], 'Asteroid · Elongated Potato (Eros) · Texture 1/5');
-  assert.equal(labels[7], 'Asteroid · Craggy Rock · Texture 1/5');
-  assert.equal(labels[8], 'Asteroid · Comet Nucleus (67P) · Texture 1/5');
-  assert.equal(labels[9], 'Asteroid · Contact Binary (Toutatis) · Texture 1/5');
-  assert.equal(labels[10], 'Asteroid · Dwarf Planet (Ceres) · Texture 1/5');
-  assert.equal(labels[11], 'Blender · Moon Potato (LOLA DEM)');
-  assert.equal(labels[12], 'Blender · Spinning Top (Bennu/Ryugu)');
-  assert.equal(labels[13], 'Blender · Cratered Potato');
-  assert.equal(labels[14], 'Blender · Rubble Pile (Itokawa)');
-  assert.equal(labels[15], 'Blender · Elongated Potato (Eros)');
-  assert.equal(labels[16], 'Blender · Craggy Rock');
-  assert.equal(labels[17], 'Power-up · SHIELD');
-  assert.equal(labels[18], 'Power-up · SPEED');
-  assert.equal(labels[19], 'Power-up · ENERGY');
-  assert.equal(labels[20], 'Power-up · CREDITS');
-  assert.equal(labels[21], 'Power-up · HULL');
-  assert.equal(labels[22], 'Power-up · WEAPON');
-  // v0.91.0 — the station is appended after the power-ups.
-  assert.equal(labels[23], 'Station · Kestrel Deep (hangar + habitat ring)');
+  assert.equal(labels[3], 'Space Battle · Fighter');
+  assert.equal(labels[4], 'Space Battle · Cruiser');
+  assert.equal(labels[5], 'Asteroid · Spinning Top (Bennu/Ryugu) · Variant 1/3');
+  assert.equal(labels[6], 'Asteroid · Spinning Top (Bennu/Ryugu) · Variant 2/3');
+  assert.equal(labels[7], 'Asteroid · Spinning Top (Bennu/Ryugu) · Variant 3/3');
+  assert.equal(labels[8], 'Asteroid · Cratered Potato · Variant 1/3');
+  assert.equal(labels[28], 'Asteroid · Dwarf Planet (Ceres) · Variant 3/3');
+  assert.equal(labels[29], 'Procedural · Spinning Top (Bennu/Ryugu) · Texture 1/5');
+  assert.equal(labels[30], 'Procedural · Cratered Potato · Texture 1/5');
+  assert.equal(labels[31], 'Procedural · Rubble Pile (Itokawa) · Texture 1/5');
+  assert.equal(labels[32], 'Procedural · Elongated Potato (Eros) · Texture 1/5');
+  assert.equal(labels[33], 'Procedural · Craggy Rock · Texture 1/5');
+  assert.equal(labels[34], 'Procedural · Comet Nucleus (67P) · Texture 1/5');
+  assert.equal(labels[35], 'Procedural · Contact Binary (Toutatis) · Texture 1/5');
+  assert.equal(labels[36], 'Procedural · Dwarf Planet (Ceres) · Texture 1/5');
+  assert.equal(labels[37], 'Blender · Moon Potato (LOLA DEM)');
+  assert.equal(labels[38], 'Blender · Spinning Top (Bennu/Ryugu)');
+  assert.equal(labels[39], 'Blender · Cratered Potato');
+  assert.equal(labels[40], 'Blender · Rubble Pile (Itokawa)');
+  assert.equal(labels[41], 'Blender · Elongated Potato (Eros)');
+  assert.equal(labels[42], 'Blender · Craggy Rock');
+  assert.equal(labels[43], 'Power-up · SHIELD');
+  assert.equal(labels[44], 'Power-up · SPEED');
+  assert.equal(labels[45], 'Power-up · ENERGY');
+  assert.equal(labels[46], 'Power-up · CREDITS');
+  assert.equal(labels[47], 'Power-up · HULL');
+  assert.equal(labels[48], 'Power-up · WEAPON');
+  assert.equal(labels[49], 'Power-up · LASER (GLB)');
+  assert.equal(labels[50], 'Station · Kestrel Deep (hangar + habitat ring)');
 });
 
 test('Asset Viewer: getEntries exposes categories + kinds for the sidebar', () => {
   const { showcase } = makeHarness();
   const entries = showcase.getEntries();
-  assert.equal(entries.length, 24);
+  assert.equal(entries.length, 51);
   assert.deepEqual(entries.map((e) => e.index), entries.map((_, i) => i));
   assert.equal(entries[0].category, 'Ships');
   assert.equal(entries[0].kind, 'ship');
@@ -97,11 +106,17 @@ test('Asset Viewer: getEntries exposes categories + kinds for the sidebar', () =
     'Pirate Ship · Crimson Raider',
     'Pirate Ship · Violet Marauder',
   ]);
-  assert.equal(entries.filter((e) => e.category === 'Asteroids').length, 8);
+  assert.equal(entries.filter((e) => e.category === 'Other Models').length, 2);
+  assert.equal(entries[3].kind, 'glb');
+  assert.equal(entries.filter((e) => e.category === 'Asteroids').length, 24);
+  assert.equal(entries[5].kind, 'asteroid-model');
+  assert.equal(entries.filter((e) => e.category === 'Asteroid Fallbacks').length, 8);
+  assert.equal(entries[29].kind, 'asteroid');
   assert.equal(entries.filter((e) => e.category === 'Baked Asteroids').length, 6);
-  assert.equal(entries.filter((e) => e.category === 'Power-ups').length, 6);
+  assert.equal(entries.filter((e) => e.category === 'Power-ups').length, 7);
+  assert.equal(entries[49].kind, 'glb');
   assert.equal(entries.filter((e) => e.category === 'Station').length, 1);
-  assert.equal(entries[23].kind, 'station');
+  assert.equal(entries[50].kind, 'station');
 });
 
 test('Asset Viewer: ship GLBs (player + both pirate variants) exist and are valid glTF 2 binaries', () => {
@@ -131,13 +146,13 @@ test('Showcase: Blender-baked entry builds a showcaseEntry-tagged wrapper withou
   // verified separately in the dev server.
   const { showcase } = makeHarness();
   assert.doesNotThrow(() => showcase.activate());
-  showcase.setIndex(11);
+  showcase.setIndex(37);
   assert.equal(showcase.getLabel(), 'Blender · Moon Potato (LOLA DEM)');
   assert.doesNotThrow(() => showcase.update(0.016));
-  showcase.setIndex(12);
+  showcase.setIndex(38);
   assert.equal(showcase.getLabel(), 'Blender · Spinning Top (Bennu/Ryugu)');
   assert.doesNotThrow(() => showcase.update(0.016));
-  showcase.setIndex(16);
+  showcase.setIndex(42);
   assert.equal(showcase.getLabel(), 'Blender · Craggy Rock');
   assert.doesNotThrow(() => showcase.update(0.016));
   showcase.deactivate();
@@ -164,10 +179,10 @@ test('Showcase: all 6 Blender-baked GLBs exist in public/models with a valid glT
   }
 });
 
-test('Showcase: asteroid texture navigation cycles 1..5', () => {
+test('Showcase: procedural asteroid texture navigation cycles 1..5', () => {
   const { showcase } = makeHarness();
   showcase.activate();
-  showcase.setIndex(3);
+  showcase.setIndex(29); // procedural spinning top
   assert.ok(showcase.getLabel().includes('Texture 1/5'));
 
   showcase.texNext();
@@ -181,10 +196,14 @@ test('Showcase: asteroid texture navigation cycles 1..5', () => {
   showcase.texPrev();
   assert.ok(showcase.getLabel().includes('Texture 5/5'), 'texPrev wraps 1->5');
 
-  // Texture navigation is a no-op for non-asteroid entries.
+  // Texture navigation is a no-op for non-procedural entries (ships, NASA
+  // model entries).
   showcase.setIndex(0); // player ship
   showcase.texNext();
   assert.equal(showcase.getLabel(), 'Player Ship · Skyfighter');
+  showcase.setIndex(5); // NASA spinning top variant 1
+  showcase.texNext();
+  assert.equal(showcase.getLabel(), 'Asteroid · Spinning Top (Bennu/Ryugu) · Variant 1/3');
   showcase.deactivate();
 });
 
@@ -252,48 +271,61 @@ test('Showcase orbit: selecting an object frames the camera at the entry distanc
   const { showcase, camera } = makeHarness();
   showcase.activate();
   showcase.setResetOrbitOnSwitch(true);
-  showcase.setIndex(3); // spinning top: dist 24, height 5
+  showcase.setIndex(29); // procedural spinning top: dist 24, height 5
   const d = Math.hypot(camera.position.x, camera.position.y, camera.position.z);
   assert.ok(Math.abs(d - 24) < 0.01, `camera at entry dist (got ${d})`);
   assert.ok(camera.position.y > 3 && camera.position.y < 7, `camera lifted (y=${camera.position.y})`);
   showcase.deactivate();
 });
 
-test('Showcase: camera reset-on-switch toggle (v0.73.5) — default OFF keeps the camera across switches', () => {
+test('Showcase: switching to another asset always re-frames it; reset toggle controls in-place rebuilds', () => {
   const { showcase, camera } = makeHarness();
   showcase.activate();
-  // justActivated forces the first object's default framing regardless
-  // of the toggle.
-  assert.equal(showcase.getResetOrbitOnSwitch(), false, 'default OFF');
-  showcase.setIndex(3); // asteroid: dist 24 — first framing uses entry 0 (ship, dist 12)
+  assert.equal(showcase.getResetOrbitOnSwitch(), true, 'default ON (v0.92.x)');
+  // First object (player ship) framed at dist 12.
   const d0 = Math.hypot(camera.position.x, camera.position.y, camera.position.z);
   assert.ok(Math.abs(d0 - 12) < 0.01, `first object framed at dist 12 (got ${d0})`);
-  // Switch to a power-up (dist 7): with reset OFF the camera stays put.
-  showcase.setIndex(17);
+  // Switching to a procedural asteroid (dist 24) re-frames it.
+  showcase.setIndex(29);
   const d1 = Math.hypot(camera.position.x, camera.position.y, camera.position.z);
-  assert.ok(Math.abs(d1 - d0) < 0.01, `camera kept across switch (${d0.toFixed(2)} -> ${d1.toFixed(2)})`);
+  assert.ok(Math.abs(d1 - 24) < 0.01, `asset switch framed at dist 24 (got ${d1})`);
+  // Switching to a power-up (dist 7) re-frames even when the toggle is OFF.
+  showcase.setResetOrbitOnSwitch(false);
+  showcase.setIndex(43);
+  const d2 = Math.hypot(camera.position.x, camera.position.y, camera.position.z);
+  assert.ok(Math.abs(d2 - 7) < 0.01, `asset switch framed at dist 7 (got ${d2})`);
+  // In-place texture change keeps the user's camera with reset OFF ...
+  showcase.setIndex(29);
+  camera.position.set(0, 0, 55);
+  showcase.texNext();
+  assert.equal(camera.position.z, 55, 'texture change keeps camera with reset OFF');
+  // ... and re-frames with reset ON.
+  showcase.setResetOrbitOnSwitch(true);
+  showcase.texNext();
+  const d3 = Math.hypot(camera.position.x, camera.position.y, camera.position.z);
+  assert.ok(Math.abs(d3 - 24) < 0.01, `reset ON re-frames on texture change (got ${d3})`);
   showcase.deactivate();
 });
 
 test('Showcase: camera reset-on-switch toggle (v0.73.5) — ON re-frames immediately + on every switch', () => {
   const { showcase, camera } = makeHarness();
   showcase.activate();
-  showcase.setIndex(17); // power-up: dist 7 (reset ON re-frames current object)
+  showcase.setIndex(43); // power-up: dist 7
   showcase.setResetOrbitOnSwitch(true);
   assert.equal(showcase.getResetOrbitOnSwitch(), true);
   const d = Math.hypot(camera.position.x, camera.position.y, camera.position.z);
   assert.ok(Math.abs(d - 7) < 0.01, `toggle ON re-frames current object at dist 7 (got ${d})`);
-  // Switch back to an asteroid (dist 24): reset ON re-frames again.
-  showcase.setIndex(3);
+  // Switch back to an asteroid (dist 24): re-frames again.
+  showcase.setIndex(29);
   const d2 = Math.hypot(camera.position.x, camera.position.y, camera.position.z);
-  assert.ok(Math.abs(d2 - 24) < 0.01, `reset ON re-frames on switch at dist 24 (got ${d2})`);
+  assert.ok(Math.abs(d2 - 24) < 0.01, `re-frames on switch at dist 24 (got ${d2})`);
   showcase.deactivate();
 });
 
 test('Showcase: getCurrentMaterials returns the current object\'s unique materials (v0.73.5)', () => {
   const { showcase } = makeHarness();
   showcase.activate();
-  showcase.setIndex(3); // asteroid
+  showcase.setIndex(29); // procedural asteroid
   const mats = showcase.getCurrentMaterials();
   assert.ok(Array.isArray(mats));
   assert.ok(mats.length >= 1, 'asteroid has at least one material');
@@ -364,9 +396,21 @@ test('Showcase: deactivate after activate builds no lingering meshes in scene', 
   const { scene, showcase } = makeHarness();
   const before = scene.children.length;
   showcase.activate();
-  showcase.setIndex(3); // build an asteroid
+  showcase.setIndex(29); // build a procedural asteroid
   showcase.deactivate();
   assert.equal(scene.children.length, before, 'showcase objects fully removed on deactivate');
+});
+
+test('Showcase: game meshes attached after activate are hidden and restored on deactivate', () => {
+  const { scene, showcase } = makeHarness();
+  showcase.activate();
+  // Simulates the station GLB resolving in the background after activate().
+  const late = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+  scene.add(late);
+  showcase.update(0.016);
+  assert.equal(late.visible, false, 'late game mesh hidden while viewer is active');
+  showcase.deactivate();
+  assert.equal(late.visible, true, 'late game mesh restored on deactivate');
 });
 
 // ---------------------------------------------------------------------------

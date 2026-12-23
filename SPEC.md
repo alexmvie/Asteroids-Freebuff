@@ -11,20 +11,24 @@ A living design document for the chunked asteroid-field foundation. This is the 
 | Constant | Value | Notes |
 |---|---|---|
 | `CHUNK_SIZE` | `200` | World units per chunk side |
-| `BUBBLE_RADIUS_CHUNKS` | `4` | 9×9 = 81 active chunks around ship (v0.87.0, was 3) |
+| `BUBBLE_RADIUS_CHUNKS` | `8` | 17×17 = 289 active chunks around ship; a new chunk column is always ≥ 1600u away (v0.95.3, was 4) |
 | `STREAMING_MARGIN_CHUNKS` | `1` | Soft pre-load margin beyond the active bubble |
-| `ASTEROID_SPAWN_TARGET_PER_CHUNK` | `5` | Bodies the spawner aims at per chunk (v0.86.0) |
+| `ASTEROID_SPAWN_TARGET_PER_CHUNK` | `7` | Bodies the spawner aims at per chunk (v0.92.0, was 5) |
 | `ASTEROID_GAP` | `6` | Minimum free space between two asteroid surfaces (v0.86.0) |
 | `SPAWN_CLEAR_RADIUS` | `80` | Hard floor: no rock surface closer than 80u to the origin |
 | `SPAWN_VOID_RADIUS` / `_FADE` | `400` / `300` | The player spawns inside an empty zone; density ramps back up over the fade (v0.87.0) |
-| `ASTEROID_FADE_START_DISTANCE` / `_END_DISTANCE` | `600` / `800` | A body shrinks to zero size between these camera distances, so the streaming edge cannot pop (v0.87.0) |
-| `MAX_ASTEROID_RADIUS` | `300` | Biggest rock = 100 x SHIP_RADIUS (v0.86.0) |
-| `ASTEROID_CLOUD_CUT` / `BUNCH_CUT` | `0.45` / `0.55` | Cluster / bunch thresholds of the spawn gate (v0.86.0) |
+| `ASTEROID_FADE_START_DISTANCE` / `_END_DISTANCE` | `1100` / `1300` | SURFACE distance (camera-to-centre minus radius) at which a body goes from full size to zero; the band sits where the fog leaves < 2 % of the light and ends before any chunk column can be added/evicted (v0.95.3; `_END = BUBBLE_RADIUS_CHUNKS * CHUNK_SIZE − ASTEROID_FIELD_MAX_RADIUS`, guarded) |
+| `MAX_ASTEROID_RADIUS` | `30000` | Biggest giant = 100 x the old 300u ceiling (v0.92.0) |
+| `ASTEROID_FIELD_MAX_RADIUS` | `300` | Chunk-streamed field bodies top out here; above = giant streaming layer (v0.92.0) |
+| `ASTEROID_SPAWN_BANDS` | 12 bands | Geometric ladder 6u..30 000u: field 6–9 / 9–16 / 16–30 / 30–60 / 60–140 / 140–300 (`share` design budgets 62.4 / 20.4 / 10 / 4.6 / 2.1 / 0.5, sum 100), giants 300–650 / 650–1400 / 1400–3000 / 3000–6500 / 6500–14000 / 14000–30000 (`giantShare` count split 85.59 / 11.58 / 2.02 / 0.54 / 0.19 / 0.08, sum 100) (v0.92.0) |
+| `ASTEROID_GIANT_FILLS` | `[0.08, 0.05, 0.04, 0.05, 0.08, 0.16]` | Per-cell acceptance of the six giant bands (explicit; the share formula would saturate; `giantShare` = normalised fill / pitch²) (v0.92.0) |
+| `GIANT_STREAM_FACTOR` | `10.5` | Giant streaming range (× radius). Giants are opaque + fogged like field rocks; at ≥ 3 150u fog leaves < 1e-13 of the light, so no fade/opacity is needed (v0.97.0; the v0.92.0 `GIANT_FADE_INNER/OUTER` opacity fade is removed) |
+| `ASTEROID_CLOUD_CUT` / `BUNCH_CUT` | `0.40` / `0.55` | Cluster / bunch thresholds of the spawn gate (v0.92.0: cloud cut 0.45→0.40, bunch floor 0.12→0.34, gain 1.5→2.1) |
 | `DENSITY_FLOOR` | `0.1` | Below this, chunk spawns 0 asteroids (voids) |
 | `RECENTLY_EVICTED_TTL_S` | `10` | Soft cache TTL for fast re-entry |
 | `MAX_ASTEROID_DRIFT` | `0.5` | u/s, ambient drift cap |
 | `PLAY_PLANE_Y` | `0` | Reserved Y; unused in 2DOF MVP |
-| `INITIAL_SYSTEM_SEED` | `0xA570E210` | MVP constant; replaced on hyperspace |
+| `INITIAL_SYSTEM_SEED` | `0xA570E210` | Home-system asteroid seed (= `HOME_SYSTEM_SEED`, sector `0,0`); other systems derive a seed from `hashSystem(gx, gz)` (v0.96.0) |
 
 Constants are exported from `src/world/constants.js` and consumed by the rest of the codebase.
 
@@ -36,10 +40,11 @@ Authoritative typedefs live in `src/world/types.js`. Quick reference:
 
 ```ts
 type Vec3 = { x: number, y: number, z: number };
-// v0.86.0 — the tiers only LABEL a radius (score table). The spawner works
-// with its own bands (ASTEROID_SPAWN_CLASSES), which chain 6u..300u:
-//   6..9 · 9..16 · 16..30 · 30..60 · 60..140 · 140..300   (50x span)
-// Tier bands: SMALL 6..9 · MEDIUM 9..20 · LARGE 20..36 · HUGE 36..300
+// v0.92.0 — the tiers only LABEL a radius (score table). The spawner works
+// with its own bands (ASTEROID_SPAWN_BANDS), 12 geometric steps 6u..30 000u:
+//   6..9 · 9..16 · 16..30 · 30..60 · 60..140 · 140..300   (field, chunks)
+//   300..650 · 650..1400 · 1400..3000 · 3000..6500 · 6500..14000 · 14000..30000 (giants)
+// Tier bands: SMALL 6..9 · MEDIUM 9..20 · LARGE 20..36 · HUGE 36..30 000
 type AsteroidSize = 0 | 1 | 2 | 3;        // large, medium, small, huge
 
 type ChunkId = { cx: number, cz: number, systemSeed: number };
@@ -240,24 +245,30 @@ ship position (x, z)
 - Bubble updates each frame (or every N frames for perf), centered on `shipChunk`.
 - Recently-evicted chunks stay around briefly so quick re-entry doesn't regen.
 
-**v0.87.0 — no visible pop at the bubble edge.** A body is created and
-destroyed at the bubble edge, and the closest that edge can ever be is
-`BUBBLE_RADIUS_CHUNKS * CHUNK_SIZE` (= 800u) behind the ship — the ship sits
-at the far end of its own chunk. At `BUBBLE_RADIUS_CHUNKS = 3` that was 600u,
-inside the visible range, so a 100..300u rock was seen to blink in and out.
-Two changes fix it:
+**v0.95.3 — no pop and no soap-bubble growth at the bubble edge.** A chunk
+column is added the instant the ship crosses a chunk border (and evicted the
+same way behind). With `BUBBLE_RADIUS_CHUNKS = 8` the new column is always
+≥ 1600u away; splitting that into centre and surface distance:
 
-1. the bubble is 9×9 (81 chunks), so the edge sits at 800u;
-2. every asteroid entity scales with camera distance
-   (`ASTEROID_FADE_START_DISTANCE` 600u → `ASTEROID_FADE_END_DISTANCE` 800u,
-   smoothstep to zero), so a body is at zero size exactly where the streaming
-   layer adds or drops it. The fade multiplies into the mesh's base scale
-   (the baked models carry their radius as a non-uniform scale).
+1. the bubble is 17×17 (289 chunks) so add/evict happen at ≥ 1600u
+   (FogExp2(0.0018) passes 0.001 % of the light there);
+2. every field entity fades on its SURFACE distance `cameraDist − radius`
+   from `ASTEROID_FADE_START_DISTANCE` (1100u, full size) to
+   `ASTEROID_FADE_END_DISTANCE` (1300u, zero size, = 1600 − 300). The band
+   sits where the fog leaves 1.9 % → 0.5 % of the light, so the scale change
+   is invisible; the fade ends before a 300u titan's surface can reach a
+   spawn/evict distance. A fully faded body sets `mesh.visible = false`
+   (no zero-scale draw calls).
 
-Measured in the live game (Playwright, ship flown at 200u/s): bodies now
-appear/leave at 730..1244u, with render scale 0.13 at 700..800u and 0.00
-beyond 800u. Collision and physics still use `spec.radius`, not the mesh
-scale.
+Why the old v0.87.0 setup failed: with R=4 a new column arrived only 800u
+away (fog still passes 12.6 %), while the fade band was 600..800u — so the
+body existed inside the visible range and inflated from 0 to full size as
+the ship approached ("rocks pop in, some zoom in like a soap bubble"), and a
+300u body's near edge was 300u closer still. Measured in the live game
+(Playwright, ship at 200u/s, 15 s): adds now at 1599..2461u, removes at
+1604..2483u, every scale change at surface ≥ 1085u (fog ≤ 2.2 %), 0
+rendered frames of a fading body inside the fog-visible range, 0 console
+errors. Collision and physics still use `spec.radius`, not the mesh scale.
 
 ---
 
@@ -340,8 +351,8 @@ Every moving body now collides with every other body that can physically touch i
 
 | pair | detection | response |
 |---|---|---|
-| bullet ↔ asteroid | `findBulletHits` (discrete + swept XZ, hash broad-phase) | bullet despawns, asteroid splits, score + power-up drop |
-| bullet ↔ ship | `findBulletShipHits` (both pools vs all ships) | bullet despawns, hull damage (shield-aware), pirate −1 HP |
+| bullet ↔ asteroid | `findBulletHits` (v0.93.0: camera-wedge vs bounding sphere, then camera-wedge vs mesh triangles; legacy sphere/swept fallback) | bullet despawns, asteroid splits, score + power-up drop |
+| bullet ↔ ship | `findBulletShipHits` (both pools vs all ships; v0.94.1: a bullet never hits its `owner`, and the hidden player hull is not a target in DEMO) | bullet despawns, hull damage (shield-aware), pirate −1 HP |
 | asteroid ↔ asteroid | `findAsteroidPairs` (hash) | mass-weighted separation + elastic bounce, restitution 0.5 |
 | ship ↔ asteroid | `findShipAsteroidHits` (hash) | mass-weighted separation + two-body impulse (mass = r³, restitution 0.35); unshielded hull destroyed on contact, shielded hull bounces only (v0.89.0) |
 | ship ↔ ship | `findShipPairs` (hash) | mass-weighted separation + momentum exchange (restitution 0.6), ram damage to both hulls |
@@ -392,6 +403,17 @@ The first pass shipped 0.55 per u/s with a 60 cap: a full-speed rock ram took 60
 
 The collision cost is published per frame as `window.__perf.collisionMs` (last frame), `collisionMsAvg` (EMA, α = 0.05) and `collisionMsMax` (worst since boot).
 
+#### v0.98.0 — the player respawns where the hull was lost
+
+`triggerPlayerDeath()` stores the ship position in `respawnPosition` and
+resets the hull in place (`ship.reset(respawnPosition)` → full energy,
+zero velocity/yaw, spawn shield) instead of at `{0,0,0}`. The restart
+from GAME_OVER (`resetRunState()`) uses the same `respawnPosition` and no
+longer calls `navigation.resetTo(HOME_SYSTEM)` / `applySystem`, so a
+death in another star system keeps the player in that system. Score,
+bullets, power-ups and particles are still cleared on restart. First
+spawn is still the origin (`respawnPosition` starts as `{0,0,0}`).
+
 #### v0.89.0 — rim-accurate shots and lethal rock contact
 
 **Edge shots missed because the model could stick out of its own hit sphere.** `pickAsteroidVariant` stretched the unit-radius model by up to `SCALE_JITTER` = ±7 % per axis (`sx, sy, sz` in 0.93..1.07), so the silhouette reached 1.07 × `spec.radius` while every collision test (bullet, laser, ship, rock↔rock) used the sphere of `spec.radius`. The outer stretch band was a no-hit zone. The three stretch axes are now normalised by their maximum: the longest axis equals exactly 1, so the farthest vertex sits at `spec.radius` and every rendered point is inside the hit sphere. The body keeps its non-uniform stretch (the shortest axis is ~0.87 × `radius`), only the overall size no longer overshoots.
@@ -407,15 +429,112 @@ The collision cost is published per frame as `window.__perf.collisionMs` (last f
 
 **Verified:** the jitter pin walks 400 seeds (longest axis 1, each group scale ≤ `spec.radius`); the physics pins check mass-weighted separation, the exact split (ship r 3 vs rock r 5 → 125/152 and 27/152 of the overlap) and momentum conservation. Live headless run (305 library asteroids, 0 console errors): the largest visual/collision radius ratio in the field is **1.000** (0 of 305 over 1.0); a bullet passing 0.99 × r from the centre of an r = 12.645 rock counts as a hit (rock destroyed, score +50); an unshielded 90 u/s ram → GAME_OVER, hull reset at origin with the spawn shield, rock shoved 0.29 u and +1.26 u/s (theory mS/(mS+mR)·(1+e)·v = 1.35 u/s before drag); a shielded 80 u/s ram → still PLAYING, energy 100, hull rebounds to −16.9 u/s and the rock is pushed to +1.33 u/s (theory 1.42 before drag), gap opens to 21 u; a frozen pirate placed into a rock → dead (HP 0).
 
+#### v0.93.0 — two-stage screen-accurate bullet collision (bounding sphere → mesh vectors)
+
+**The remaining rim misses were perspective, not stretch.** v0.89.0 put every rendered vertex inside the `spec.radius` sphere, but the camera sits above the play plane (`FOLLOW_HEIGHT = 7`) and looks down. A rock's rendered silhouette is the projection of its 3D mesh along the camera rays onto the play plane, and that projection is larger than the plane's cross-section: a tall rock bulges toward the camera. A bullet at the visible rim could therefore be outside the sphere (or outside the mesh's `y = 0` cross-section) and pass through the picture with no hit.
+
+`findBulletHits` now takes `camera` and runs the textbook two-stage query for every asteroid entity that exposes `hitTestBulletPath`:
+
+1. **Broad-phase — bounding sphere.** `cameraWedgeHitsSphere`: the infinite wedge of camera rays through the bullet's swept segment against the asteroid's mesh bounding sphere (`getHitRadius()`, which is `spec.radius * 1.02` for the unit-normalised library models and the measured geometry bound for procedural shapes).
+2. **Narrow-phase — mesh vectors.** `hitTestBulletPath` transforms the camera and the bullet segment into the active LOD mesh's local space (an affine map preserves the wedge) and calls `cameraWedgeIntersectsMesh`: every triangle that crosses the camera plane (camera, previous bullet position, current bullet position) inside the cone spanned by the two ray directions counts as a hit. A stationary bullet (or motion along the view ray) uses an infinite ray/triangle test instead.
+
+The wedge is extended infinitely along the rays, so a rock in front of or behind the bullet along the same screen ray counts — exactly what the player sees. The spatial hash is skipped on this path because the visible silhouette can reach far behind the rock's centre. Entities without `hitTestBulletPath` (test mocks, non-asteroid bodies) keep the previous sphere/swept test. Geometry caches are lazy per `BufferGeometry` (flat 9-float triangle soup) and shared across the field for library geometries. The camera passed from `src/main.js` is the previous frame's position (the camera updates later in `tick`).
+
+**Verified live** (headless Chromium against the dev server, PLAYING, 490 asteroids, 0 console errors): a rock of radius 24.81 was placed 45 u ahead of the ship; a mesh triangle projected from the camera onto the play plane at **1.411 × radius** from the centre (a point the sphere test rejects) was fired at with a player bullet → the rock broke into two halves (490 → 491 entities). Unit pins cover the wedge/sphere rim case, crossing vs non-crossing triangles, the ray test, the camera path through `findBulletHits`, and a procedural asteroid's own `hitTestBulletPath` on a triangle projected outside its sphere.
+
+#### v0.94.1 — the shooter is never a hit target for its own bullet
+
+**Symptom:** the player could not shoot — every Space press produced no flying bullet and cost 25 hull.
+
+**Cause:** every weapon spawns the bullet at the shooter's centre (`origin: ship.position`), and `bullets.update(dt)` moves it before `processCollisions()` runs in the same frame. `findBulletShipHits` then swept the bullet from `current − velocity · dt` (= the muzzle, inside the shooter's 2 u ship radius) to the current position, so the player's own bullet hit the player ship on its first frame: it despawned, emitted a hit explosion and applied `BULLET_SHIP_DAMAGE`. The AI pools had the same problem: every AI bullet self-hit its firer and vanished at the muzzle (the shooter was not the player and not a pirate, so it was silently dropped). This became visible now because the v0.80.0 spatial-hash change made ships real hash entries.
+
+**Fix:**
+- `createBulletPool().fire({ ..., owner })` stores the firing ship on the bullet (`b.owner`); `despawn`, lifetime expiry and `dispose` clear it. `playerWeapon` passes `owner: ship`, the AI fire path (`src/entities/ai.js` → `aiWeapon`) passes `owner: ship`.
+- `findBulletShipHits` skips the owner in both paths (spatial hash and O(N²)): a bullet never hits the ship that fired it. Other ships are still valid targets (player bullets hit pirates, pirate bullets hit the player and other pirates, the demo NPC's bullets hit pirates/rocks).
+- In `src/main.js` the bullet↔ship target list excludes the hidden player hull in DEMO (it is only a target in PLAYING), so an attract-screen pirate shot cannot drain or kill the idle hull at the origin.
+
+**Verified:** `npm test` **845/845** green (new pins: owner skipped in both `findBulletShipHits` paths while another ship is still hit; pool stores the owner and clears it on despawn/expiry), `npm run build` clean. Live (headless Chromium with GPU, 0 console errors): PLAYING, Space in clear space → the bullet flies out to z = −277 u with `owner === ship` and the hull stays at 100; rock r = 7.09 placed 45 u ahead → one Space shot destroyed it (score 100, rock removed); DEMO → AI bullets now fly and destroy rocks (score 200 → 8 020 in 9 s), state stays DEMO, hidden player hull stays at 100.
+
 ---
 
-## 9. Elite-Readiness Hooks
+## 9. Space System, Galaxy and Hyperjump (v0.96.0)
 
-Designed in now, built later:
+**Model.** The galaxy is an unbounded integer grid of sectors `(gx, gz)`.
+Every sector holds exactly one star system, fully determined by its
+coordinates, so the player is always inside some system. Flying inside a
+system is unlimited: the chunk field streams forever around the ship (no
+system boundary). Hyperjump is the only way to change systems.
 
-- **`World.systemSeed`** slot is already there → hyperspace just changes this and clears `active` + `recentlyGone`.
-- **`hashChunk`** accepts arbitrary `systemSeed` → different "star systems" produce entirely different universes.
-- **Pure functions** make this trivially unit-testable.
+**Layers.**
+
+| Layer | File | Responsibility |
+|---|---|---|
+| Galaxy constants | `src/world/galaxy-constants.js` | Home system, type weights, colour palettes, body placement bands, labels |
+| Galaxy data (pure) | `src/world/galaxy.js` | `getSystem(gx, gz)` → `{ id, gx, gz, seed, name, type, star, bodies, hasStation }`; `getJumpTargets(from, range)` → 8 neighbours; `hashSystem(gx, gz)`; `minBodySurfaceDistance` |
+| Navigation | `src/systems/galaxy-navigation.js` | Current system + `jumpTo` (only neighbours, throws outside range) + `resetTo` (unconditional, game restart) |
+| Celestial renderer | `src/systems/celestial-bodies.js` | Builds meshes for the current system's bodies; recolours the star rig; spins planets; pulses black hole / magnetar |
+| Star map UI | `src/ui/star-map.js` | Bottom-left system chip + modal star map with the 8 jump targets |
+| Wiring | `src/main.js` | `applySystem()`, `requestHyperjump()`, `J` key, reset to home on GAME_OVER restart |
+
+**Determinism.** Sector `(0, 0)` is the home system **Kestrel**: pinned to
+`INITIAL_SYSTEM_SEED` and `hasStation = true` (the Kestrel Deep station
+lives only here). Every other sector derives `seed = hashSystem(gx, gz)`
+(never equal to the home seed) and generates its name, archetype, star
+colour and bodies from a `mulberry32(seed)` stream.
+
+**System types** (weights 52 / 22 / 13 / 13 %, guarded to sum 100):
+
+| Type | Bodies | Star rig |
+|---|---|---|
+| `planetary` | 2–4 planets (radius 1 500–5 200 u, 18 000–80 000 u out, ~28 % with rings) | star palette white → orange → blue-white |
+| `asteroid_belt` | 1–2 rocky bodies (900–2 600 u) | orange/yellow |
+| `black_hole` | 1 black hole (5 200–7 800 u, tilted orange accretion disc) + optional planet | sun mesh hidden (`setStarVisual({ visible: false })`) |
+| `magnetar` | 1 magnetar (1 600–3 000 u, pulsing beams + glow, optional rocky planet) | cyan-white |
+
+Bodies are static far landmarks on the play plane (`fog: false`).
+Planet textures are procedural 1024×512 equirect maps shaded per pixel from
+seamless 3D value-noise FBM on the sphere direction (v0.97.0): gas giants
+(radius ≥ 3 000u) get turbulent latitude bands + storm ovals + dark belts,
+rocky bodies get continents, fine crater mottling and polar caps (canvas
+tone range ~38–216, mean ~130–152). Material: `map` + `emissiveMap`,
+`color 0xb8b8b8`, `emissiveIntensity 0.48`, `roughness 0.92` — the texture
+carries the albedo range and the base colour keeps ACES from blowing the
+lit side out; the emissive lift keeps the night side readable. Every body keeps a surface
+at least `BODY_MIN_SURFACE_DISTANCE` (12 000 u) from the local origin and
+from the spawn area. The star itself is the existing lighting rig's sun
+mesh; `space-lighting.setStarVisual({ color, visible })` recolours sun +
+directional + point light per system.
+
+**Hyperjump.** `J` (PLAYING only) toggles the star map; clicking a target
+card jumps to that neighbour. The jump fades to black (260 ms), then at
+the midpoint: `navigation.jumpTo(gx, gz)` → `applySystem(target)`, which
+calls `field.setSystem(seed)` (wipes all entities/chunks, swaps
+`world.systemSeed`), shows the station only in the home system, rebuilds
+celestial bodies/star tint and updates the chip + map. Bullets, laser,
+particles and power-ups are cleared, the ship respawns at the origin
+with its spawn shield, pirates reset to their stations, and
+`scene.snapCamera()` places the chase camera in one step. A new run
+(`resetRunState`) respawns the ship at the spot where it died, in the
+system where it died (v0.98.0 — no trip back to Kestrel). Nebula/density
+queries use `currentSystem.seed`.
+
+**Limits / next steps (v1).**
+
+- Bodies are visual landmarks only: no collision, no landing, no orbital
+  motion yet. Giant asteroids (`collectGiantsNear`) can overlap a distant
+  body; a body-aware spawn exclusion would need the seed→bodies map in
+  `chunks.js`.
+- No floating-origin rebase yet. Local positions are doubles in JS, but
+  Three.js uploads float32 matrices, so precision visibly degrades around
+  ~10⁷ u (≈ 14 h of flight at 200 u/s). Flying arbitrarily far works;
+  rebasing the origin (and shifting chunk keys/entity positions) is the
+  next step for true "infinite" precision.
+- Station spawn exclusion (`stationBlocksSpawn`) is still applied in every
+  system's chunk generator; harmless, only removes rocks in a capsule
+  near the home spawn coordinates.
+
+**Other Elite-readiness hooks still open:**
+
 - **Same data model will work for 3D chunks later** (add `cy`); just upgrade `ChunkId` and `hashChunk`.
 - **Event bus + serialize/deserialize stubs** are in the high-level plan, not in this data-model spec.
 - **Ship controller exposes `setFlightMode('2dof' | '6dof')`** for the 6DOF migration (separate concern, in the ship spec).
@@ -446,7 +565,7 @@ src/world/
 | Noise library | Hand-rolled simplex (zero deps) | `simplex-noise` npm package |
 | `size` sampling | Density-biased pickSize | Uniform random |
 | Split asteroid persistence | Transient | Persist in chunk data (future) |
-| World coordinate origin | True world space | Local space with origin shift (Elite-scale) |
+| World coordinate origin | True world space (still v0.96.0) | Local space with origin shift (next step for Elite-scale infinite precision) |
 
 ---
 
@@ -772,9 +891,18 @@ One keystroke (the `git commit`) touches the entire pipeline: local → origin �
 - Layout tokens: `--menubar-height: 34px`, `--z-menubar: 14`, `--asset-viewer-width: 240px`. `#hud`, `.hud__buffs`, `.debug-column` and `.ai-tuners-column` are offset below the bar.
 
 ### Asset viewer (`src/systems/showcase.js`)
-- Catalogue: **23 entries, 4 categories** — `Ships` ×3 (`Player Ship · Skyfighter`, `Pirate Ship · Crimson Raider`, `Pirate Ship · Violet Marauder`), `Asteroids` ×8 procedural shapes (↑/↓ cycles texture sets 1..5), `Baked Asteroids` ×6 Blender-baked GLBs, `Power-ups` ×6. Indices 0..22 in that order.
-- Ship entries load the real GLB via `loadShipModel(ship, url, { modelRotationY: -Math.PI / 2 })` in browser runs (Node tests skip the fetch and keep the procedural ship).
-- Left-side clickable list `.asset-viewer` (rendered from `catalogue` by `buildSidebarHtml()`), grouped by category with active highlight; clicking a row selects that asset. Bottom overlay keeps the label + index, keyboard ←/→ asset, ↑/↓ texture, drag orbit, wheel zoom, F1/Esc exit.
+- Catalogue: **51 entries, 7 categories** (v0.92.0 — fixed after a Playwright audit found missing models and cropped framing) — indices 0..50 in this order:
+  - `Ships` ×3: `Player Ship · Skyfighter`, `Pirate Ship · Crimson Raider`, `Pirate Ship · Violet Marauder` (real GLBs via `loadShipModel(ship, url, { modelRotationY: -Math.PI / 2 })`; Node tests keep the procedural ship).
+  - `Other Models` ×2: `Space Battle · Fighter`, `Space Battle · Cruiser` (cover GLBs, normalised via `loadExtraGlb`). `space-cover-scene.glb` is a complete diorama with its own sky sphere and stays in `space-battle.html`.
+  - `Asteroids` ×24: the in-game asteroid library — 8 archetypes × 3 shape variants (`public/models/asteroids/asteroid-<shape>.glb`, loaded through `loadAsteroidModels()`), each shown at its finest LOD, radius 8, dist 26, height 5. v0.97.0: rebuilt with the Blender-baked recipe (`scripts/blender/build_baked_asteroid_library.py`) — LOLA-DEM UV-sphere relief, 4 LODs (256/1088/3968/10176 tris), per-variant 1024×512 lunar albedo + 1024×1024 analytic normal map, WebP q84; the earlier NASA-photo library (512×256 blurry albedos, dark clay 67P/Toutatis) is replaced.
+  - `Asteroid Fallbacks` ×8: the procedural shapes (forced with `spec.procedural = true` so they do not silently become the NASA model); ↑/↓ cycles texture sets 1..5.
+  - `Baked Asteroids` ×6: Blender-baked GLBs rebuilt v0.95.1 by `scripts/blender/build_baked_asteroids.py` from the asteroidized LOLA DEM (`artifacts/moon-data/`): 256×128 UV sphere (65 024 tris) per shape (moon potato, Bennu top, capsule potato, two-lobe contact pile, Eros, craggy rock), equirect UVs with split u-seam, radial DEM relief, analytic 2048×1024 tangent-space normal map (true-surface normal vs. base-body tangent frame, same encoding as `gen_normal_asteroid.py`), 1024×512 lunar albedo. All six keep their own baked maps (`texSet: null`); `tint` on the entry multiplies `material.color`. Each body is single-shell, watertight (0 boundary / non-manifold edges), aspect ≤ 1.93, moon elongation 1.14.
+  - Library provenance (v0.97.0): `scripts/blender/build_baked_asteroid_library.py` generates every archetype from the asteroidized LOLA-DEM + lunar-albedo maps in `artifacts/moon-data/`; the six Baked base bodies are reused directly (`moon` stands in for `comet_nucleus`), `contact_binary` (two-lobe peanut) and `dwarf_planet` (near-sphere) get their own baked bases. Every variant has its own material (albedo + normal); geometry is normalized to max vertex radius 1.0. Intermediate maps: `artifacts/baked-asteroids/library/`. The v0.79–v0.96 NASA-photo library (`build_asteroid_library.py`, `clean-asteroid-glb.mjs`) is no longer shipped.
+  - `Power-ups` ×7: 6 procedural types (`shield`, `speed`, `energy`, `credits`, `hull`, `weapon`) + `Power-up · LASER (GLB)` (`powerup-laser.glb`).
+  - `Station` ×1: `Station · Kestrel Deep (hangar + habitat ring)`, wrapper scaled ×0.03, re-centred on the hull middle, dist 36, height 12.
+- **Framing**: every entry carries its own `dist`/`height`. Switching to another asset always re-frames it (`entryChanged` in `select()`); `resetOrbitOnSwitch` defaults ON and governs in-place rebuilds (texture change) only.
+- **Isolation**: `enforceIsolation()` runs each frame while active and hides non-`showcaseEntry` / non-`showcaseKeep` meshes, points, lines, sprites and LODs that attach after `activate()` (e.g. the station GLB loading in the background); the original `visible` flags are restored on `deactivate()`. Every entry's subtree is tagged `showcaseEntry` — procedural asteroids tag *after* `ensureAllLodLevels()` so the lazily built tiers are included.
+- Left-side clickable list `.asset-viewer` (rendered from `catalogue` by `buildSidebarHtml()`), grouped by category with active highlight; clicking a row selects that asset; `renderSidebar()` scrolls the active row into view. Bottom overlay keeps the label + index, keyboard ←/→ asset, ↑/↓ texture, drag orbit, wheel zoom, F1/Esc exit. **Copyable name (v0.95.0, reworked v0.95.1)**: every asset row in the left list is `.asset-viewer__row` = `.asset-viewer__item` button + a `.asset-viewer__copy` icon button (`data-copy-index`, Unreal-style copy glyph, flips to a green check for 1.2 s after copying). The icon copies that row's raw `catalogue[i].label()` (mixed case, no counter) *without* selecting the row, via `copyToClipboard()` (`navigator.clipboard.writeText`, hidden-textarea `execCommand('copy')` fallback). The bottom overlay label (`span.showcase-overlay__name` selectable + `span.showcase-overlay__count` `(n/51)`) has no button of its own; `showcase.copyLabel()` still copies the current name. The overlay stays `pointer-events: none`; only the label row is `pointer-events: auto` so canvas drag/wheel keep working.
 - `getEntries()` returns `[{ index, label, kind, category }]`. `window.__showcase` and `window.__assetViewer` expose the API. `?showcase` or `?assets` boots straight into the viewer (screenshot scripts still use `?showcase`).
 
 ### Pirate ship variants (`scripts/blender/build_pirate_ships.py`)
@@ -784,8 +912,130 @@ One keystroke (the `git commit`) touches the entire pipeline: local → origin �
 - Re-run: `blender -b --python scripts/blender/build_pirate_ships.py -- --src public/models/skyfighter.glb --out public/models [--preview /tmp/dir] [--only pirate-raider]`.
 
 ### Tests
-- `tests/showcase.test.js` — 23-entry order, `getEntries()` categories, ship/pirate GLB magic + size guard, orbit/texture/material contracts.
+- `tests/showcase.test.js` — 51-entry order, `getEntries()` categories, ship/pirate GLB magic + size guard, orbit/texture/material contracts, late-game-mesh isolation.
 - `tests/menu-bar.test.js` — default-OFF debug overlay, toggle + body class + callback, asset-viewer label sync, Node-safe without DOM.
+
+## 19. Space station 'Kestrel Deep' (v0.91.0)
+
+A fixed, huge orbital station — the first Elite hook that is actually visible in
+the game. Landing/docking is **not** implemented yet; the hangar bay is a visual
+model only.
+
+### Scale (1 world unit ≈ 2 m)
+| Value | Units | Meaning |
+|---|---|---|
+| Ship length | 6 u | `skyfighter.glb`, targetMax 2.0 × body scale 3 |
+| `STATION_MOUTH_WIDTH` / `STATION_MOUTH_HEIGHT` | 112 × 72 u | hangar opening, 15× / 10× the ship |
+| Bay depth | 170 u | mouth floor to blast door |
+| `STATION_LENGTH` | 1270 u | mouth to tail mast (~2.5 km) |
+| `STATION_RING_RADIUS` / `STATION_RING_TUBE` | 300 / 32 u | habitat ring (664 u outer diameter) |
+| `STATION_EXCLUSION_RADIUS` + `STATION_EXCLUSION_MARGIN` | 360 + 24 u | clear capsule around the station axis |
+
+### Placement + spawn exclusion (`src/world/station-footprint.js`, pure)
+- `STATION_POSITION = { x: -80, y: 0, z: -520 }` is the hangar mouth plane;
+  `STATION_YAW = 70°` turns the mouth toward the spawn/sun side. The hull
+  extends along the local -Z axis (`stationAxis()`), so the tail sits at
+  mouth + axis × 1270.
+- `distanceToStationAxis(x, z)` = XZ distance to the mouth→tail segment;
+  `stationBlocksSpawn(x, z, radius)` = `distance - radius < 384`.
+- `chunks.js` calls `stationBlocksSpawn` inside `placedSite` for every site
+  (field bands and the giant bands share `createSitePlacer`), so no asteroid —
+  not even a 30 km giant — can overlap the station hull capsule. The capsule
+  also keeps the approach lane in front of the mouth clear of large rocks.
+- Re-exported from `src/world/index.js`.
+
+### Model pipeline (`scripts/blender/build_space_station.py` + `scripts/blender/station/`, headless Blender 5.2)
+- Output: `public/models/space-station.glb` (6.53 MB, 36 single-material
+  meshes, 103 524 tris, 16 embedded WebP textures, `EXT_texture_webp` +
+  `KHR_materials_emissive_strength`). Preview renders in
+  `artifacts/space-station/` (gitignored).
+- Builder modules: `station/kit.py` (textures, materials, placement helpers,
+  lamp/vent/rack/greeble helpers, hull signs), `station/dims.py`,
+  `station/hangar_ext.py` (portal, armour, roof, flanks, cargo pods),
+  `station/hangar_bay.py` (bay interior), `station/spine.py`,
+  `station/ring.py`. `build_space_station.py` orchestrates, joins per
+  material, renders previews and exports the GLB.
+- Blender coordinates: Z up, station axis +Y, mouth at y = 0 facing -Y; the
+  glTF exporter maps this to three.js (Y up, hull along -Z, mouth at local 0).
+- Parts (v0.94.0 visual pass): chamfered front armour slabs with 10 layered
+  plates and hull signs, two-step portal collar with hazard strips and 45°
+  docking guide fins, vent grilles, junction racks, pipe banks, housed
+  running-light rails, approach bar; flanks with structural ribs, bay plates,
+  vents, pipe runs, side signs and buttress wings; rear cargo pods with
+  frames and window bands; roof with domed tanks, stepped 3-tier command
+  tower with window bands, masts, dishes, radiators and greeble clusters;
+  bay with 5 shaped dark rib frames, 6 wall bays, catwalks on brackets,
+  layered octagonal landing pad (centre local z = −100) with hazard ring and
+  4 clamp arms, deck guide lights, '01' deck sign, truss crane bridge,
+  4-leaf blast door with locking bar and beacons; spine with ribbed neck,
+  open 6-chord truss bay, cargo band (6 pods + 6 tanks), static hub sleeve
+  with 6 service arms, tank farm, reactor with slits and 4 radiator arrays,
+  stepped tail cone, 3 detailed engine bells and mast; `HabitatRing` empty at
+  y = 660 with 16 arc-prism segments (window rows behind mullions, rim
+  running-light strips, radiator fins / service modules), 6 truss spokes and
+  the hub drum.
+- Materials (v0.95.2): `hull_grimy` / `hull_plates` (2048²) and
+  `hull_light` / `hull_dark` (1024²) are PBR sets from `lib/pbr_textures.py`
+  (welded plates, embossed weld seams with bead ripple, 2-px rivets, hatches
+  with grab bars, vents, conduit runs, bolted access covers, stencilled
+  service codes, oil drips, seam-fed rust, bare-metal edge wear, grit/pitting;
+  albedo + tangent normal + ORM with AO/Roughness/Metallic derived from the
+  height field; box UV at 80 / 96 / 72 / 56 u per tile; pixel constants scale
+  with the map resolution); `hazard` (1024², 16 u tile); `signs` is a 1024²
+  atlas of painted hull signs (bitmap font); `trim`, `pipe`, `glass` are
+  plain metals; emissives `em_warm`, `em_cool`, `win_warm`, `win_cool`,
+  `beacon_red`, `pos_green`, `rl_0..rl_5`.
+- Z-fighting hygiene: every material has `use_backface_culling = True`, so
+  the GLB exports `doubleSided: false` and Three.js uses `FrontSide` for all
+  36 meshes (coincident interior faces of nested solids are culled). Outward
+  coplanar overlaps were removed in the builders (butt joints instead of
+  overlapping slabs, mirrored flanks via `_mirror_x`, ring end ribs meeting
+  at the mid-plane, non-overlapping engine bells, no duplicate tori).
+  v0.96.1 — second pass with a true-coplanar detector (same facing, normals
+  < 0.1° apart, plane gap < 0.2 u, overlap area > 0.02 u²): 453 pairs /
+  1 928 u² before → 23 pairs / 60 u² after, all hidden (greeble bottom faces
+  under the roof deck, one hazard strip end face inside the tunnel wall,
+  1.4 u² bevel slivers at the blast-door pillar top). Fixed in the builders:
+  ring hub housing moved 95 → 94 (outer face r 103 vs spoke frame post
+  r 104.1; was 0.1 u apart on every spoke), ring radiator fin 338..354 →
+  338..353 (butt at 353), flank pipe clamps staggered per pipe row (two
+  clamp sizes shared flush front/rear planes at every yy), rib strip
+  `(3.0, 1.0, 40)` at `ry - 6.1` (clear of the work-light housing rear face),
+  corner brace `(12.0, 11.0, 12.0)` at `ry + 0.05`, wall top rail z centre
+  28.7, deck guide strips skipped for `yy > 148`, pad cross second strip at
+  `DECK + 1.3`, blast-door header narrowed to 96 (between the pillars),
+  buttress wing rear at y 78.8, pod mullions 15.4 tall, pod pipes start at
+  y 155, pipe-clamp start tucked in, roof greeble group moved to y 178
+  (stays on the deck plates), reactor hazard bands at radius 105.7 on the
+  four non-fairing angles (k even).
+- Export options: `use_selection=True`, `export_yup=True`, `export_apply=True`,
+  `export_image_format='WEBP'`, `export_image_quality=78`, no cameras/lights/
+  animations. Re-run: `blender --background --python scripts/blender/build_space_station.py`
+  (`-- --quick` fewer samples, `-- --no-render` skips previews).
+
+### Runtime entity (`src/entities/station.js`)
+- `createStation({ scene, url?, position?, yaw? })` returns
+  `{ group, ready, isLoaded(), update(dt), getRing(), getStats(), dispose() }`.
+  Loading is async (`GLTFLoader` dynamic import) and never rejects; the group
+  is placed immediately from `station-footprint.js`.
+- `prepareStationMeshes`: `castShadow = receiveShadow = false`, every material
+  `fog = false` (no shadow-pass cost; crisp at 500–1500 u in the 0.0018 fog).
+- Animation by material name: `rl_0..rl_5` chase (`runningLightFactor`,
+  1.25 Hz), `beacon_red` blinks 0.18 s every 1.7 s (`beaconFactor`), the
+  `HabitatRing` node spins around local Z at `STATION_RING_SPIN_RATE = 0.05`
+  rad/s. Two local `PointLight`s: warm bay light at local (0, 4, -78) and a
+  softer portal flood at (0, 6, 34).
+- `src/main.js`: `const station = createStation({ scene })` before the
+  showcase, exposed as `window.__app.station`, `station.update(dt)` called
+  every non-showcase tick after `field.update`.
+- Asset viewer (`src/systems/showcase.js`): entry index 50 (last in the
+  catalogue), category `Station`, wrapper scaled ×0.03, re-centred on the
+  hull middle, dist 36, height 12.
+
+### Tests (`tests/station.test.js`)
+Scale assertions, axis geometry, capsule blocking/approach lane, generated
+field and giants keep out of the station, running-light/beacon math, GLB
+contents (WebP textures, PBR maps per set, emissive materials, `HabitatRing`).
 
 ## 20. Explosion VFX (v0.91.0)
 
@@ -825,3 +1075,163 @@ the GTAO GBuffer; the Points object carries `userData.ssaoExclude`.
 order, monotonic 6 → 30 → 300 u growth, bounded integer counts, speed caps,
 no NaN. Live visual check: emit via `window.__app.debug.particles` in
 `?capture=1` and screenshot at fixed times.
+
+---
+
+## 21. Asteroid size ladder 6u..30 000u, non-spherical field, giant streaming (v0.92.0)
+
+User: *"wir brauchen im space viel mehr asteroiden die NICHT wie eine kugel
+aussehen. die grösse der asteroiden ist noch immer zu klein. mach eine neue
+skala. die ganz grossen sollen nochmal um faktor 100 grösser sein. dann mach
+abstufungen bis zur aktuellen keinen grösse. verteile die abstufung realistisch
+und auch die anzahl der generierten asteroiden prozentuell. also weniger grosse
+mehr mttlere noch mehr kleine."*
+
+### Size ladder (`ASTEROID_SPAWN_BANDS`)
+12 geometric bands (~2.15× per step) chain from the 6u floor to 30 000u
+(100 × the old 300u ceiling, 10 000 × the 3u ship radius):
+
+| # | Radius | Layer | `share` (field budget) | `giantShare` (real count split) | Class |
+|---|---|---|---|---|---|
+| 0 | 6..9u | field | 62.4 % | — | `ASTEROID_SPAWN_CLASSES[0]` |
+| 1 | 9..16u | field | 20.4 % | — | `[1]` |
+| 2 | 16..30u | field | 10 % | — | `[2]` |
+| 3 | 30..60u | field | 4.6 % | — | `[3]` |
+| 4 | 60..140u | field | 2.1 % | — | `[4]` |
+| 5 | 140..300u | field | 0.5 % | — | `[5]` |
+| 6 | 300..650u | giant | — | 85.59 % | `ASTEROID_GIANT_CLASSES[0]` |
+| 7 | 650..1400u | giant | — | 11.58 % | `[1]` |
+| 8 | 1400..3000u | giant | — | 2.02 % | `[2]` |
+| 9 | 3000..6500u | giant | — | 0.54 % | `[3]` |
+| 10 | 6500..14000u | giant | — | 0.19 % | `[4]` |
+| 11 | 14000..30000u | giant | — | 0.08 % | `[5]` |
+
+The two percentage columns mean different things and each sums to 100:
+- `share` (field bands): the design/acceptance budget. `fill` is derived from
+  `share × ASTEROID_SPAWN_TARGET_PER_CHUNK × ASTEROID_CANDIDATE_GAIN /
+  (cellsPerChunk × ASTEROID_OCCUPANCY_MEAN)` (capped at 0.95).
+- `giantShare` (giant bands): the REAL count split of all giant bodies, equal
+  to the normalised `fill / pitch²` of `ASTEROID_GIANT_FILLS` (module-load
+  guard checks both sums; a test pins `giantShare` to `fill / pitch²`). Giant
+  bands skip the small-rock cluster gate: their lattices are 1 371u..63 006u
+  wide, so a per-chunk share formula would saturate every band at 95 %.
+
+**Measured field mix** (25×25 chunks away from the spawn void, 4 432 bodies):
+**7.09 bodies/chunk**, empty chunks 27 %, band mix **55.0 / 25.9 / 13.0 /
+4.4 / 1.4 / 0.3 %** vs budgets 62.4 / 20.4 / 10 / 4.6 / 2.1 / 0.5 %. The dense
+chip band loses more candidates to the same-band hash priority rule than the
+sparse bands, and the 16–300u fills are capped at 0.95, so the measured mix
+lands below the chip budget and above the 9–60u budgets; it is still strictly
+small-heavy. `node scripts/measure-field.mjs` (9×9 start bubble): 462 field
+bodies (5.70/chunk, 36/81 chunks empty), min surface gap 6.09u, 0 bodies in
+the 400u spawn void.
+
+Density knobs raised for "viel mehr Asteroiden": target 5→7, bunch floor
+0.12→0.34, bunch gain 1.5→2.1, cloud cut 0.45→0.40, cloud soft 0.25→0.2,
+`ASTEROID_OCCUPANCY_MEAN` 0.184→0.368, `ASTEROID_CANDIDATE_GAIN` 2.6→5.2.
+
+### Non-spherical shapes
+- `SHAPE_WEIGHTS`: spinning_top 8, cratered_potato 10, rubble_pile 16,
+  elongated_potato 18, craggy_rock 20, comet_nucleus 12, contact_binary 12,
+  dwarf_planet 4 → 78 % of the pool is non-spherical archetypes; only the
+  three roundish bodies stay, under a quarter of the field.
+- `SCALE_JITTER` 0.14→0.62 in `src/entities/asteroid-models.js`: per-instance
+  non-uniform stretch (shortest axis down to ~0.53 of the longest). The
+  longest axis stays normalised to 1.0, so every rendered vertex lies inside
+  the `spec.radius` hit sphere (v0.89.0 rim-accurate shots stay valid). The
+  trade-off: on a squashed body the hit sphere is up to ~1.9× wider than the
+  visible short axis, so a shot there counts as a hit even though it looks
+  like it passes beside the rock.
+- Live bubble: 462 field bodies → elongated 78, craggy 87, rubble 74, comet
+  63, contact 61 (363/462 = 78.6 % non-spherical); cratered 38, spinning 43,
+  dwarf 18.
+
+### Giant streaming layer (radius > 300u)
+- `chunks.js` builds a second lattice placer (`getGiantPlacer`, cached per
+  system seed) over `ASTEROID_GIANT_CLASSES`. `collectGiantsNear({ systemSeed,
+  x, z, factor = GIANT_STREAM_FACTOR })` returns every giant spec whose centre
+  is within `factor × radius` (10.5R): deterministic, pure result, id
+  `g-<band>-<i>-<j>`, `giant: true`, spin scaled ×0.15.
+- Giants skip the cluster gate but keep the spawn-void ramp, the station hull
+  capsule (v0.91.0) and all spacing rules (same-band hash priority, bigger
+  giant exclusion, `ASTEROID_GAP`). Field chunks call `collectGiantsInRect`
+  once and reject every candidate overlapping a giant (`extraOverlap`), so no
+  field body can sit inside a giant.
+- `src/systems/asteroid-field.js` keeps giant entities in the shared
+  `entities` array + `giantById` map; the set refreshes when the ship has moved
+  20u or 0.2s passed. `field.removeEntity(entity)` (used by `main.js` on every
+  kill) detaches the body from `entities` and its owner (chunk batch or giant
+  map), disposes it exactly once, and records a destroyed giant's id in
+  `destroyedGiants` so it cannot stream back in when the ship returns.
+  `clearAll()` disposes giants, clears `destroyedGiants` and resets the cache.
+- Rendering (`asteroid-models.js` / `asteroid.js`, v0.97.0): library giants
+  use ONE mesh at the finest baked LOD with the SAME shared, opaque, fogged
+  material as the field (no clone, no `ownedMaterial`), castShadow off,
+  receiveShadow off; the procedural fallback builds one detailed mesh at a
+  fixed LOD. `isGiantSpec()` is the single giant predicate for both files.
+  Giants never use the small-rock scale fade or the shadow caster and have
+  NO opacity fade: the normal scene fog hides them at their 10.5R stream
+  boundary (nearest edge ≥ 3 150u → FogExp2(0.0018) passes < 1e-13), so they
+  emerge from the fog like any rock. The v0.92.0 fog-free translucent clone
+  (opacity fade 3R..10R) read as a dark ghost that bloomed in over 7R of
+  travel — removed. `dispose()` still releases a (legacy) `ownedMaterial`
+  before the shared-asset early return.
+- `split()` returns `[]` for a giant: one hit destroys it (lvl 3, 200 pts);
+  explosion particles use the existing `explosionProfile`, which clamps at
+  300u — a giant blast is therefore far smaller than the body.
+- Camera: `src/scene.js` near/far 0.1/6 000 → 0.5/360 000 so the far plane
+  covers `10.5 × 30 000 + 30 000 = 345 000u`. Field fog stays at FogExp2
+  0.0018; only giants ignore it.
+- Measured at the origin: **12 streamed giants**, 390u..23 067u radius
+  (streamed so they can be flown to; opaque + fogged, hence invisible on the
+  spawn skyline — v0.97.0). Earlier v0.92.0 numbers (opacity 0.24–0.97 on the
+  skyline, e.g. `g-11-0--3` 18 225u at 8.0R) described the removed fade.
+  `collectGiantsNear`
+  at factor 30 returns 146 giants (98 above 3 000u) — those counts are NOT a
+  density comparison because each band's 30R disc has a different area; the
+  real density split is `giantShare`. Min field-giant gap 1 507.8u, min
+  giant-giant gap 355.2u.
+
+### Known limits / follow-ups
+- Giants are destroyed by one hit (no split chain) and collide as spheres.
+- The hit sphere circumscribes the stretched body (up to ~1.9× beyond the
+  visible short axis), and giant explosions clamp at 300u.
+- The asteroid spatial hash uses `cellSize = 2 × MAX_ASTEROID_RADIUS + GAP`
+  = 60 006u so a 30 000u giant is found by the fixed 3×3 query; all bubble
+  bodies then fall into 1–2 cells and the pair pass is effectively O(n²)
+  (~110k checks/frame at 471 bodies). **Fixed v0.96.1**: one hash per frame
+  in `processCollisions` — `asteroidHash` 126u (`2 × 60 + 6`) holds the 96 %
+  bodies ≤ 60u and serves every query (pairs, ship, powerup, bullets); the
+  ~21 larger bodies (60..30 000u, incl. the giants) stay out of the hash in
+  one direct-scan list (`largeAsteroids` + `largeSet`, new `directSet` /
+  `large` options on `findAsteroidPairs`, `findShipAsteroidHits`,
+  `findAsteroidPowerupIndex`; indices still refer to the full `asteroids`
+  array). Bullets with the mesh narrow-phase (all game asteroids) full-scan
+  regardless of the hash. Measured: `collisionMsAvg` 26.6 ms → 2.5–3.1 ms,
+  DEMO/PLAYING 60 fps at pixelRatio 1.0 (was 25–30 fps, adaptive scale
+  0.5–0.6).
+- The AI's `findNearest` (`src/entities/ai.js`) scores targets by centre
+  distance without radius, so a giant can outrank a close chip, and there is
+  no giant avoidance steering.
+- The field chip band is lattice-capped: the measured 7.09/chunk is close to
+  the target, but the chip share sits below its 62.4 % budget because dense
+  chips thin each other via the same-band hash rule.
+
+### Tests
+- `tests/world.test.js`: 12-band ladder/chain checks, field budgets sum 100,
+  giant `giantShare` sums 100 and matches fill/pitch², `collectGiantsNear`
+  determinism + stream radius + giant-only + 100× giant visible from origin,
+  giant/giant and field/giant no-overlap (99 chunks), updated shape weights +
+  bucket boundaries.
+- `tests/asteroid-models.test.js`: non-spherical jitter bounds + stretch share,
+  giant library build (finest LOD only, shared fogged opaque material, no
+  clone, no shadows, radius > 300 implies giant).
+- `tests/asteroid.test.js`: giant entity (split [], opaque fogged material,
+  visible at 2R..20R with opacity 1, never scaled by the small-rock fade,
+  owned material disposed).
+- `tests/asteroid-field.test.js` (new): giant streaming next to the chunk
+  field, unique ids, no duplicates, `removeEntity()` disposes once and a
+  destroyed giant never respawns after travel, `clearAll()` resets it.
+- `tests/station.test.js` (v0.91.0) confirms giants stay out of the station
+  capsule.
+- Full run: 835/835 green, `npm run build` clean.

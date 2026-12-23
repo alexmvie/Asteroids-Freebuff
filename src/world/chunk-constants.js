@@ -17,16 +17,20 @@ export const CHUNK_SIZE = 200;
  * around the ship. The active region is a square of (2 * BUBBLE_RADIUS_CHUNKS + 1)
  * chunks per side, centered on the ship's chunk.
  *
- * v0.87.0 — 3 -> 4 (9x9 = 81 chunks). A body enters and leaves the field
- * at the bubble edge, and the closest that edge can ever be is
- * `BUBBLE_RADIUS_CHUNKS * CHUNK_SIZE` (800u) behind the ship. At 3 chunks
- * that was 600u — inside the fog's visible range — so a 100..300u rock
- * was seen to pop in and out at the edge. At 4 chunks the edge sits at
- * 800u, where the exponential fog leaves ~13 % of the light, and the
- * per-entity distance fade (ASTEROID_FADE_*) brings the body to zero
- * size right there, so the swap happens invisibly.
+ * v0.95.2 — 4 -> 8 (17x17 = 289 chunks). Why the jump: a chunk column is
+ * added the instant the ship crosses a chunk border, and the closest
+ * that new column can ever be is `BUBBLE_RADIUS_CHUNKS * CHUNK_SIZE`.
+ * With R=4 that was 800u — the FogExp2(0.0018) still passes 12.6 % of
+ * the light there. A body spawned at 800u therefore sat INSIDE the
+ * visible range while its scale fade (600..800u) grew it from 0 to full:
+ * rocks ballooned in from nothing like soap bubbles, and big ones
+ * (100..300u, whose near edge is 300u closer) visibly popped. The fade
+ * band never helped for that reason. At R=8 the added column is always
+ * >= 1600u away (fog transmittance 0.001 %), and the fade band
+ * (ASTEROID_FADE_*, measured on the SURFACE distance) sits at
+ * 1100..1300u where the fog still hides it (<= 2 % light).
  */
-export const BUBBLE_RADIUS_CHUNKS = 4;
+export const BUBBLE_RADIUS_CHUNKS = 8;
 
 /**
  * Soft pre-load margin (in chunks) beyond the active bubble.
@@ -114,17 +118,20 @@ export const SHAPE_TYPES = Object.freeze({
  * must sum to 100). See `pickShapeType` in `src/world/chunks.js`
  * for the cumulative-distribution sampler.
  *
- * v0.82.0 — Rebalanced for the 8-shape pool (the three new bodies take
- * a third of the field so the same silhouette does not come back within
- * a few seconds of flying):
- *   - spinning_top: 14% — Bennu
- *   - cratered_potato: 18% — Vesta
- *   - rubble_pile: 13% — Itokawa
- *   - elongated_potato: 13% — Eros
- *   - craggy_rock: 14% — Phobos
- *   - comet_nucleus: 9% — 67P
- *   - contact_binary: 10% — Toutatis
- *   - dwarf_planet: 9% — Ceres
+ * v0.82.0 — Rebalanced for the 8-shape pool.
+ * v0.92.0 — Rebalanced again for the user's "viel mehr Asteroiden, die
+ * NICHT wie eine Kugel aussehen": the non-spherical archetypes (rubble
+ * pile, elongated potato, craggy rock, comet nucleus, contact binary)
+ * now take 78 % of the field, the three roundish bodies stay under a
+ * quarter:
+ *   - spinning_top: 8% — Bennu (peanut, roundish)
+ *   - cratered_potato: 10% — Vesta (roundish)
+ *   - rubble_pile: 16% — Itokawa (multi-lobe)
+ *   - elongated_potato: 18% — Eros (stretched)
+ *   - craggy_rock: 20% — Phobos (irregular)
+ *   - comet_nucleus: 12% — 67P (bi-lobed)
+ *   - contact_binary: 12% — Toutatis (contact pair)
+ *   - dwarf_planet: 4% — Ceres (roundish, rare)
  */
 export const SHAPE_WEIGHTS = Object.freeze({
   spinning_top: 8,
@@ -164,12 +171,12 @@ export function validateShapeWeights(w = SHAPE_WEIGHTS) {
  *
  * v0.86.0 — the tiers only LABEL a radius (score table); the spawner uses
  * its own bands (`ASTEROID_SPAWN_BANDS`), because a tier can now own a
- * 100x-wide range (HUGE = 36..300u).
+ * 1000x-wide range (HUGE = 36..30 000u, v0.92.0).
  *
  *   - 0 = LARGE   20 ..  36u  (7x..12x SHIP_RADIUS)
  *   - 1 = MEDIUM   9 ..  20u  (3x..7x)
  *   - 2 = SMALL    6 ..   9u  (2x..3x, the floor)
- *   - 3 = HUGE    36 .. 300u  (12x..100x, the landmark tier)
+ *   - 3 = HUGE    36 .. 30 000u  (12x..10 000x, landmark to skyline giant)
  */
 export const ASTEROID_SIZE = Object.freeze({
   LARGE: 0,
@@ -200,11 +207,11 @@ export const ASTEROID_MAX_RADIUS_BY_SIZE = Object.freeze({
   0: 36,    // LARGE  -> HUGE handover
   1: 20,    // MEDIUM -> LARGE handover
   2: 9,     // SMALL  -> MEDIUM handover
-  3: 30000, // HUGE tops out at 100x the v0.86.0 ceiling (v0.90.0)
+  3: 30000, // HUGE tops out at 100x the v0.86.0 ceiling (v0.92.0)
 });
 
 /**
- * v0.90.0 — Biggest radius any body can have: 30 000u = 100 x the old
+ * v0.92.0 — Biggest radius any body can have: 30 000u = 100 x the old
  * 300u ceiling (10 000 x the 3u ship). The spatial hash cell size in
  * `src/main.js` derives from this.
  */
@@ -265,7 +272,12 @@ export const ASTEROID_CLOUD_SOFT = 0.2;
 export const ASTEROID_BUNCH_CUT = 0.55;
 /** Softness of the bunch edge. */
 export const ASTEROID_BUNCH_SOFT = 0.22;
-/** Occupancy at a cloud edge / outside a bunch. */
+/**
+ * Occupancy at a cloud edge / outside a bunch.
+ * v0.92.0 — denser field: bunch floor 0.12 -> 0.34, gain 1.5 -> 2.1,
+ * cloud cut 0.45 -> 0.40 ("viel mehr Asteroiden"). The cluster structure
+ * (cloud / bunch / grain) is unchanged, the clouds simply hold more rock.
+ */
 export const ASTEROID_BUNCH_FLOOR = 0.34;
 /** Extra occupancy at a bunch centre. */
 export const ASTEROID_BUNCH_GAIN = 2.1;
@@ -309,38 +321,13 @@ export const SPAWN_VOID_RADIUS = 400;
 export const SPAWN_VOID_FADE = 300;
 
 /**
- * v0.87.0 — Distance fade for asteroid entities (visual layer).
- *
- * A body at or beyond ASTEROID_FADE_START_DISTANCE from the camera starts
- * to shrink linearly (smoothstep) and reaches zero size at
- * ASTEROID_FADE_END_DISTANCE. Bodies enter and leave the streaming bubble
- * at exactly that distance, so a 100..300u rock can no longer blink into
- * or out of view: it grows in from nothing, far out in the fog.
- *
- * Invariant (guarded at module load below): the fade must be complete by
- * the nearest possible bubble edge, `BUBBLE_RADIUS_CHUNKS * CHUNK_SIZE`.
- */
-export const ASTEROID_FADE_START_DISTANCE = 600;
-/** Distance at which a body is fully faded out (= nearest bubble edge). */
-export const ASTEROID_FADE_END_DISTANCE = BUBBLE_RADIUS_CHUNKS * CHUNK_SIZE;
-
-// v0.87.0 — the fade is only invisible if it ends at or before the bubble
-// edge. Raise the bubble or lower the fade if this ever breaks.
-if (ASTEROID_FADE_END_DISTANCE > BUBBLE_RADIUS_CHUNKS * CHUNK_SIZE) {
-  throw new Error('ASTEROID_FADE_END_DISTANCE must not exceed the nearest bubble edge');
-}
-if (!(ASTEROID_FADE_START_DISTANCE < ASTEROID_FADE_END_DISTANCE)) {
-  throw new Error('ASTEROID_FADE_START_DISTANCE must be smaller than ASTEROID_FADE_END_DISTANCE');
-}
-
-/**
- * v0.90.0 — Bodies the spawner aims at per 200u chunk, before the cluster
+ * v0.92.0 — Bodies the spawner aims at per 200u chunk, before the cluster
  * gate thins the field. Raised 5 -> 7 ("viel mehr Asteroiden").
  */
 export const ASTEROID_SPAWN_TARGET_PER_CHUNK = 7;
 
 /**
- * v0.90.0 — Size bands the spawner works with, smallest first.
+ * v0.92.0 — Size bands the spawner works with, smallest first.
  *
  * The user asked for a new scale: the very big ones 100x bigger than the
  * old 300u ceiling (30 000u radius = 10 000 x the 3u ship), with gradations
@@ -349,19 +336,21 @@ export const ASTEROID_SPAWN_TARGET_PER_CHUNK = 7;
  * geometric (~2.15x per step), so every size class between 6u and 30 000u
  * exists:
  *
- *    6..9u      58 %    chips — the bulk of the field
- *    9..16u     23.5 %
+ *    --- FIELD bands (chunk-streamed, 6..300u) ---
+ *    6..9u      62.4 %  acceptance budget — chips, the bulk of the field
+ *    9..16u     20.4 %
  *    16..30u    10 %
  *    30..60u     4.6 %
  *    60..140u    2.1 %
- *    140..300u   0.9 %  field boulders (the old 100x-ship ceiling)
- *    --- giant bands from here on (radius > 300u) ---
- *    300..650u   0.5 %
- *    650..1400u  0.25 %
- *    1400..3000u 0.1 %
- *    3000..6500u 0.035 %
- *    6500..14000u 0.012 %
- *    14000..30000u 0.003 %  skyline giants (100x the old ceiling)
+ *    140..300u   0.5 %  field boulders (the old 100x-ship ceiling)
+ *
+ *    --- GIANT bands (own streaming layer, 300..30 000u) ---
+ *    300..650u      85.59 % of all giants
+ *    650..1400u     11.58 %
+ *    1400..3000u     2.02 %
+ *    3000..6500u     0.54 %
+ *    6500..14000u    0.19 %
+ *    14000..30000u   0.08 %  skyline giants (100x the old ceiling)
  *
  * The first six bands are the FIELD bands: they are collected by
  * `generateChunk()` and streamed with the 9x9 chunk bubble. The last six
@@ -370,93 +359,138 @@ export const ASTEROID_SPAWN_TARGET_PER_CHUNK = 7;
  * placer + streaming layer (`collectGiantsNear` in chunks.js, field
  * streaming in `src/systems/asteroid-field.js`).
  *
- * `share` is the percentage of all generated bodies the band contributes
- * and must sum to 100. For the giant bands the share is informative: one
- * body per cell (pitch = 2.1 x max radius) caps how many of them can exist,
- * so their actual frequency is set by ASTEROID_GIANT_FILLS and printed by
- * `scripts/measure-field.mjs`.
+ * TWO DIFFERENT PERCENTAGES — do not confuse them:
+ *   - `share` (field bands only, the six values sum to 100): the DESIGN
+ *     WEIGHT of the field band. `fill` is derived from it via the formula
+ *     in ASTEROID_SPAWN_CLASSES. Because dense bands lose more candidates
+ *     to the same-band hash rule and several fills cap at 0.95, the
+ *     MEASURED field mix (25x25 chunks, 4 432 bodies, ~7.09 per chunk) is
+ *     about 55.0 / 25.9 / 13.0 / 4.4 / 1.4 / 0.3 % — still strictly
+ *     small-heavy, but not identical to the acceptance budgets.
+ *   - `giantShare` (giant bands only, the six values sum to 100): the
+ *     ACTUAL share of all giant bodies, computed from fill / pitch^2 of
+ *     ASTEROID_GIANT_FILLS. Giant density is never derived from a target
+ *     percentage: their lattices (pitch 1 371u..63 006u) are so coarse
+ *     that a per-chunk share formula would saturate every band at 95 %.
  *
- * @type {ReadonlyArray<{minRadius:number,maxRadius:number,share:number,giant:boolean}>}
+ * @type {ReadonlyArray<{minRadius:number,maxRadius:number,share?:number,giantShare?:number,giant:boolean}>}
  */
 export const ASTEROID_SPAWN_BANDS = Object.freeze([
-  Object.freeze({ minRadius: 6, maxRadius: 9, share: 58, giant: false }),
-  Object.freeze({ minRadius: 9, maxRadius: 16, share: 23.5, giant: false }),
+  Object.freeze({ minRadius: 6, maxRadius: 9, share: 62.4, giant: false }),
+  Object.freeze({ minRadius: 9, maxRadius: 16, share: 20.4, giant: false }),
   Object.freeze({ minRadius: 16, maxRadius: 30, share: 10, giant: false }),
   Object.freeze({ minRadius: 30, maxRadius: 60, share: 4.6, giant: false }),
   Object.freeze({ minRadius: 60, maxRadius: 140, share: 2.1, giant: false }),
-  Object.freeze({ minRadius: 140, maxRadius: 300, share: 0.9, giant: false }),
-  Object.freeze({ minRadius: 300, maxRadius: 650, share: 0.5, giant: true }),
-  Object.freeze({ minRadius: 650, maxRadius: 1400, share: 0.25, giant: true }),
-  Object.freeze({ minRadius: 1400, maxRadius: 3000, share: 0.1, giant: true }),
-  Object.freeze({ minRadius: 3000, maxRadius: 6500, share: 0.035, giant: true }),
-  Object.freeze({ minRadius: 6500, maxRadius: 14000, share: 0.012, giant: true }),
-  Object.freeze({ minRadius: 14000, maxRadius: 30000, share: 0.003, giant: true }),
+  Object.freeze({ minRadius: 140, maxRadius: 300, share: 0.5, giant: false }),
+  Object.freeze({ minRadius: 300, maxRadius: 650, giantShare: 85.59, giant: true }),
+  Object.freeze({ minRadius: 650, maxRadius: 1400, giantShare: 11.58, giant: true }),
+  Object.freeze({ minRadius: 1400, maxRadius: 3000, giantShare: 2.02, giant: true }),
+  Object.freeze({ minRadius: 3000, maxRadius: 6500, giantShare: 0.54, giant: true }),
+  Object.freeze({ minRadius: 6500, maxRadius: 14000, giantShare: 0.19, giant: true }),
+  Object.freeze({ minRadius: 14000, maxRadius: 30000, giantShare: 0.08, giant: true }),
 ]);
 
 /**
- * v0.90.0 — Largest radius a chunk-streamed FIELD body can have: the old
+ * v0.92.0 — Largest radius a chunk-streamed FIELD body can have: the old
  * 300u ceiling (100 x the 3u ship). Bodies above this are giants and are
  * streamed by `collectGiantsNear`, not by chunk membership.
  */
 export const ASTEROID_FIELD_MAX_RADIUS = 300;
 
-/** Border between the chunk field and the giant streaming layer. */
-export const GIANT_MIN_RADIUS = ASTEROID_FIELD_MAX_RADIUS;
-
 /**
- * v0.90.0 — Giant visibility fade (a fraction of the body's own radius).
+ * v0.95.2 — Distance fade for chunk-streamed asteroid entities (visual
+ * layer), measured on the SURFACE distance (camera-to-centre minus the
+ * body radius — a 300u titan reaches 300u closer than its centre).
  *
- * Giants ignore the scene fog (their material is cloned with `fog: false`)
- * so a 30 km rock can be seen as a skyline body from far away. The same
- * distance band drives BOTH the opacity fade and the streaming range, so
- * a giant never pops in or out:
+ * The goal is a swap that happens where nothing can be seen:
+ *   - a body enters the field when its chunk column is added, which is
+ *     never closer than `BUBBLE_RADIUS_CHUNKS * CHUNK_SIZE` (1600u);
+ *   - a body leaves when its chunk column is evicted, never closer than
+ *     the same 1600u;
+ *   - the fade brings the body to ZERO SIZE at ASTEROID_FADE_END_DISTANCE =
+ *     1600u - ASTEROID_FIELD_MAX_RADIUS = 1300u of surface distance, so
+ *     even the largest field body (300u) is at size 0 at the moment its
+ *     column is added/removed;
+ *   - the fade runs from 1100u to 1300u of SURFACE distance, where the
+ *     FogExp2(0.0018) leaves only 1.9 % .. 0.5 % of the light. The body is
+ *     invisible while its scale changes, so it can neither pop nor be
+ *     seen to grow in like a soap bubble.
  *
- *   d <= 3 x radius   full opacity
- *   d  = 6 x radius   opacity 0
- *   d <= 6.5 x radius streamed (0.5R of margin behind the opacity-0 edge)
- *
- * The streaming factor stays below the point where the angular size would
- * make the swap visible: at 6R a body still covers atan(1/6) ~ 9.5 deg
- * of sky, but its opacity is already 0 there.
+ * v0.87.0 put the band at 600..800u with the bubble at R=4: bodies were
+ * added at 800u — inside the fog-visible range — and inflated from 0 to
+ * full size as the ship flew toward them (the user's "asteroids pop in,
+ * some zoom in like a soap bubble" report).
  */
-export const GIANT_FADE_INNER_FACTOR = 3;
-export const GIANT_FADE_OUTER_FACTOR = 6;
-export const GIANT_STREAM_FACTOR = 6.5;
+export const ASTEROID_FADE_END_DISTANCE = BUBBLE_RADIUS_CHUNKS * CHUNK_SIZE - ASTEROID_FIELD_MAX_RADIUS;
+/** Surface distance below which a body is at full size. */
+export const ASTEROID_FADE_START_DISTANCE = ASTEROID_FADE_END_DISTANCE - 200;
+
+// The fade is only invisible if it ends at or before the point where even
+// the largest field body's surface is that far from the ship at spawn.
+if (ASTEROID_FADE_END_DISTANCE > BUBBLE_RADIUS_CHUNKS * CHUNK_SIZE - ASTEROID_FIELD_MAX_RADIUS) {
+  throw new Error('ASTEROID_FADE_END_DISTANCE must not exceed the nearest bubble edge minus the largest field radius');
+}
+if (!(ASTEROID_FADE_START_DISTANCE < ASTEROID_FADE_END_DISTANCE)) {
+  throw new Error('ASTEROID_FADE_START_DISTANCE must be smaller than ASTEROID_FADE_END_DISTANCE');
+}
 
 /**
- * v0.90.0 — Per-cell acceptance for the giant bands (ordered like the six
+ * v0.92.0 — Giant streaming range as a multiple of the body's own radius.
+ *
+ * v0.97.0 — giants are opaque and use the normal scene fog (like every
+ * field rock). At 10.5R the nearest stream boundary is >= 3 150u away
+ * (300u minimum giant radius), where FogExp2(0.0018) leaves < 1e-13 of the
+ * light: a giant enters and leaves the stream completely fogged out, so it
+ * never pops, and it emerges from the fog instead of fading as a dark
+ * translucent ghost. The old opacity fade over 3R..10R and the fog-free
+ * material are gone.
+ */
+export const GIANT_STREAM_FACTOR = 10.5;
+
+/**
+ * v0.92.0 — Per-cell acceptance for the giant bands (ordered like the six
  * giant bands: 300..650u ... 14000..30000u). Explicit instead of derived
- * from the per-chunk share: the giant lattices are so coarse (one cell per
- * 1 371u .. 63 006u) that the share formula would saturate every band at
- * 95 % and fill the sky with huge bodies. With these small rates only a
- * few giants are in view at once, and the huge ones stay rare landmarks.
+ * from a target share: the giant lattices are so coarse (one cell per
+ * 1 371u .. 63 006u) that a per-chunk share formula would saturate every
+ * band at 95 % and fill the sky with huge bodies. With these rates the
+ * giant count mix is 85.6 / 11.6 / 2.0 / 0.54 / 0.19 / 0.08 % (fill /
+ * pitch^2, the `giantShare` column above) and a weighted giant of every
+ * band is visible from the spawn point: the nearest 100x giant (18 225u
+ * radius) sits 145 913u = 8.0R away, the next 23 067u giant at 9.5R.
  */
-export const ASTEROID_GIANT_FILLS = Object.freeze([0.08, 0.05, 0.04, 0.03, 0.025, 0.02]);
+export const ASTEROID_GIANT_FILLS = Object.freeze([0.08, 0.05, 0.04, 0.05, 0.08, 0.16]);
 
 /**
- * v0.86.0 — Sum-validates the spawn band shares (must total 100).
- * Same fail-fast contract as `validateShapeWeights`.
+ * v0.86.0 — Sum-validates the FIELD band shares (must total 100).
+ * Only the six field bands carry a `share` (the giant bands use
+ * `giantShare`, validated separately below). Same fail-fast contract as
+ * `validateShapeWeights`.
  *
- * @param {ReadonlyArray<{share:number}>} [bands]
+ * @param {ReadonlyArray<{share?:number,giant?:boolean}>} [bands]
  * @returns {boolean}
  */
 export function validateSpawnShares(bands = ASTEROID_SPAWN_BANDS) {
-  const sum = bands.reduce((a, b) => a + b.share, 0);
+  const sum = bands
+    .filter((b) => !b.giant)
+    .reduce((a, b) => a + (b.share || 0), 0);
   return Math.abs(sum - 100) < 1e-9;
 }
 
 /** Mean of the cluster gate over the whole field (see the v0.86.0 block
  *  above). Turns "N bodies per chunk on average" into a per-site
- *  probability, so the average chunk really holds ~N bodies. */
-const ASTEROID_OCCUPANCY_MEAN = 0.184;
+ *  probability, so the average chunk really holds ~N bodies.
+ *  v0.92.0 — re-measured after the denser bunch gate (bunch floor 0.34,
+ *  gain 2.1, cloud cut 0.40): 0.184 -> 0.368. */
+const ASTEROID_OCCUPANCY_MEAN = 0.368;
 
 /** How many candidates the spawner must draw per placed body.
  *  Two candidates of the same band that would overlap kill each other
  *  (the lower site hash wins), and the spawn bubble around the origin
  *  drops a few more, so roughly half of the accepted candidates never
  *  become a body. Measured with `node scripts/measure-field.mjs`; retune
- *  it if the bands or the cluster cut change a lot. */
-const ASTEROID_CANDIDATE_GAIN = 2.6;
+ *  it if the bands or the cluster cut change a lot.
+ *  v0.92.0 — re-measured after the denser gate: 2.6 -> 5.2. */
+const ASTEROID_CANDIDATE_GAIN = 5.2;
 
 /** Extra lattice pitch beyond `2 x maxRadius` (no-overlap needs exactly
  *  2 x maxRadius plus the gap). */
@@ -477,7 +511,7 @@ const SPAWN_LATTICE_SLACK = 1.05;
  *   - bigger band: a body that would touch an already placed bigger body is
  *     dropped (`r_a + r_b + ASTEROID_GAP`).
  *
- * v0.90.0 — `ASTEROID_SPAWN_CLASSES` holds the six FIELD bands (6..300u,
+ * v0.92.0 — `ASTEROID_SPAWN_CLASSES` holds the six FIELD bands (6..300u,
  * collected by `generateChunk`). The six GIANT bands (300..30 000u) live in
  * `ASTEROID_GIANT_CLASSES`: same lattice placer, but their body is streamed
  * by `collectGiantsNear` instead of by chunk membership, and their `fill`
@@ -511,6 +545,7 @@ const ALL_BANDS_WITH_CLASSES = ASTEROID_SPAWN_BANDS.map((band, bandIndex) => {
       minRadius: band.minRadius,
       maxRadius: band.maxRadius,
       share: band.share,
+      giantShare: null,
       pitch,
       cellsPerChunk,
       fill,
@@ -522,7 +557,8 @@ const ALL_BANDS_WITH_CLASSES = ASTEROID_SPAWN_BANDS.map((band, bandIndex) => {
     giant: true,
     minRadius: band.minRadius,
     maxRadius: band.maxRadius,
-    share: band.share,
+    share: null,
+    giantShare: band.giantShare,
     pitch,
     cellsPerChunk,
     fill: ASTEROID_GIANT_FILLS[giantIdx],
@@ -536,6 +572,18 @@ export const ASTEROID_SPAWN_CLASSES = Object.freeze(
 export const ASTEROID_GIANT_CLASSES = Object.freeze(
   ALL_BANDS_WITH_CLASSES.filter((c) => c.giant),
 );
+
+// v0.92.0 — fail fast if the percentage tables drift: the six FIELD shares
+// must sum to 100 %, and the six GIANT density shares (fill / pitch^2,
+// normalised) must sum to 100 % as well.
+const fieldShareSum = ASTEROID_SPAWN_BANDS.filter((b) => !b.giant).reduce((a, b) => a + b.share, 0);
+if (Math.abs(fieldShareSum - 100) > 1e-9) {
+  throw new Error(`field band shares must sum to 100, got ${fieldShareSum}`);
+}
+const giantShareSum = ASTEROID_SPAWN_BANDS.filter((b) => b.giant).reduce((a, b) => a + b.giantShare, 0);
+if (Math.abs(giantShareSum - 100) > 1e-6) {
+  throw new Error(`giant density shares must sum to 100, got ${giantShareSum}`);
+}
 
 // v0.85.0 — geometric precondition: a cell must be wide enough to hold the
 // biggest body of its class. If a future band edit breaks this, the
@@ -554,7 +602,7 @@ for (const cls of [...ASTEROID_SPAWN_CLASSES, ...ASTEROID_GIANT_CLASSES]) {
   }
 }
 
-// v0.90.0 — the ladder must chain: giant bands continue where the field
+// v0.92.0 — the ladder must chain: giant bands continue where the field
 // bands stop, and the top band is the promised 100x the old 300u ceiling.
 if (ASTEROID_SPAWN_CLASSES[ASTEROID_SPAWN_CLASSES.length - 1].maxRadius !== ASTEROID_FIELD_MAX_RADIUS) {
   throw new Error('ASTEROID_SPAWN_CLASSES must end at ASTEROID_FIELD_MAX_RADIUS');

@@ -21,12 +21,14 @@
  *   0 = large  20 .. 36u   (7×..12× ship)
  *   1 = medium  9 .. 20u   (3×..7× ship)
  *   2 = small   6 ..  9u   (2×..3× ship, the floor)
- *   3 = huge   36 .. 300u  (12×..100× ship, landmark / titan)
+ *   3 = huge   36 .. 30 000u  (12×..10 000× ship, landmark to skyline giant)
  * A hit halves the radius; below 6u the body is destroyed instead of
  * splitting (see MIN_ASTEROID_RADIUS / SPLIT_MIN_PARENT_RADIUS). The tier
  * edges are the `sizeForRadius` thresholds, so `size` always agrees with
- * `radius`. The SPAWNER uses its own finer bands (6..9 / 9..16 / 16..30 /
- * 30..60 / 60..140 / 140..300) in `ASTEROID_SPAWN_CLASSES`.
+ * `radius`. The SPAWNER uses its own finer bands in `ASTEROID_SPAWN_BANDS`
+ * (v0.92.0 — 12 geometric bands: field 6–9 / 9–16 / 16–30 / 30–60 /
+ * 60–140 / 140–300, giants 300–650 / 650–1400 / 1400–3000 / 3000–6500 /
+ * 6500–14000 / 14000–30 000).
  * @typedef {0|1|2|3} AsteroidSize
  */
 
@@ -49,7 +51,8 @@
  * @property {string}   id          // stable within the chunk, e.g. "12-7-3"
  * @property {string}   shape       // v0.69.6 — one of SHAPE_TYPES (see src/world/chunk-constants.js)
  * @property {Vec3}     position    // world space
- * @property {number}   radius      // 6..300u, inside one spawn band
+ * @property {number}   radius      // 6..30 000u, inside one spawn band (6..300 field, >300 giant)
+ * @property {boolean}  [giant]     // v0.92.0 — true for giant-band specs (>300u), streamed by collectGiantsNear
  * @property {AsteroidSize} size
  * @property {Vec3}     axis        // unit rotation axis
  * @property {number}   spin        // rad/s, around `axis`

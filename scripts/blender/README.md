@@ -134,6 +134,32 @@ ship, red giant, ring gate, planet, station, rocks, laser beams).
 - **Gotcha**: set `image.colorspace_settings.name` BEFORE writing
   `image.pixels`; doing it after silently zeroes the whole generated texture.
 
+## Baked asteroid showcase set (`build_baked_asteroids.py`) — v0.95.1
+
+The six `Baked Asteroids` viewer GLBs (moon potato, spinning top, cratered
+potato, rubble pile, elongated potato, craggy rock) are rebuilt headless from
+the asteroidized LOLA DEM + lunar albedo in `artifacts/moon-data/`:
+
+```bash
+blender --background --python scripts/blender/build_baked_asteroids.py
+blender --background --python scripts/blender/build_baked_asteroids.py -- --only craggy_rock
+```
+
+Per shape: 256×128 UV-sphere grid with split u-seam (equirect UVs), a
+shape-specific base body (all star-shaped so radial displacement stays
+single-shell), radial DEM relief (0.55–0.70 u on radius 8), an analytic
+2048×1024 tangent-space normal map (true surface normal dotted into the base
+body's tangent frame; same green-inverted encoding as
+`artifacts/moon-data/gen_normal_asteroid.py`), 1024×512 lunar albedo rolled per
+shape, WebP-embedded GLB at `public/models/asteroid-*.glb` (~2.4 MB each).
+The maps are also written to `artifacts/baked-asteroids/` for inspection.
+Per-shape tint is applied at load time in `src/systems/showcase.js`.
+
+NASA library cleanup: `node scripts/clean-asteroid-glb.mjs` removes floating
+disconnected triangle islands (<1 % of a mesh, ≤64 tris) from
+`public/models/asteroids/*.glb` (v0.95.1: 48 stray triangles in Bennu
+`spinning_top` variant 3).
+
 ## Next steps
 
 1. **Done (v0.73.2)** — `asteroid-42.glb` is wired into the showcase (lazy
@@ -153,3 +179,76 @@ ship, red giant, ring gate, planet, station, rocks, laser beams).
 4. **Batch bake** — the next quality-loop step: bake all 5 archetypes ×
    several seeds with this (now correct) pipeline, then run the NASA/AAA
    comparison.
+
+## Space station 'Kestrel Deep' (`build_space_station.py`)
+
+Huge orbital station with an Alien 4 (USM Auriga) style hangar bay: old
+riveted steel, submarine rib frames, catwalks, hazard stripes, sodium work
+lights, chasing running lights and red/green position lights.
+
+- **Scale model**: 1 world unit ~ 2 m. Ship = 6 u, station ~1270 u (~2.5 km),
+  habitat ring R = 300 u (664 u outer), hangar mouth 112 x 72 u.
+- **Modules** (`scripts/blender/station/`): `kit.py` (textures, materials,
+  placement helpers, hull signs), `dims.py` (shared dimensions),
+  `hangar_ext.py` (portal, armour, roof, flanks, cargo pods), `hangar_bay.py`
+  (bay interior), `spine.py`, `ring.py`; `build_space_station.py` is the
+  orchestrator (build, join per material, previews, GLB export).
+- **Textures** (v0.95.2): `lib/pbr_textures.py` generates tileable PBR sets
+  (albedo, tangent normal, ORM) with numpy for `hull_grimy`, `hull_plates`
+  (2048²), `hull_light`, `hull_dark` (1024²) and `hazard` (1024²); world-scale
+  box UV tiles them at 80 / 96 / 72 / 56 / 16 u. Detail: welded plates,
+  embossed weld seams with bead ripple, 2-px rivets with halo, hatches with
+  grab bars, recessed vents, conduits, bolted access covers, stencilled
+  service codes, oil drips, seam-fed rust, bare-metal edge wear, grit/pitting;
+  normal + AO come from the height field (pixel constants scale with the map
+  size). `pbr_sign_atlas` paints a 1024² atlas of hull signs (5×7 bitmap
+  font: KD-07, KESTREL DEEP, BAY 01, DANGER, …); flat sign quads use
+  `kit.put_sign(index, w, h, loc, yaw)`. The GLB embeds the maps as WebP
+  (`export_image_format='WEBP'`). All materials are single-sided
+  (`use_backface_culling=True` → `doubleSided:false`) to keep nested solids
+  from z-fighting on interior faces.
+- **Geometry** (v0.95.2, 103 524 tris): chamfered armour slabs with
+  layered front plates and signs, two-step portal collar with hazard strips
+  and 45° docking guide fins, ribbed flanks with plates/vents/pipe runs,
+  buttress wings, roof tank farm, stepped 3-tier command tower, masts, dishes,
+  radiators, greebles, cargo pods; bay with 5 shaped dark rib frames, wall
+  bays, catwalks on brackets, octagonal layered landing pad with 4 clamp arms,
+  deck guide lights and '01' sign, truss crane bridge, 4-leaf blast door;
+  spine with ribbed neck, open 6-chord truss bay, cargo band (6 pods +
+  6 tanks), static hub sleeve with 6 service arms, tank farm, reactor with 4
+  radiator arrays, tail cone with 3 detailed bells and mast; `HabitatRing`
+  empty (rotating ring node) with 16 arc-prism segments (window rows behind
+  mullions, rim running-light strips, fins / service modules), 6 truss spokes
+  and hub drum. Objects are joined per material into 36 single-material
+  meshes (low draw-call count).
+- **Run**:
+  ```bash
+  blender --background --python scripts/blender/build_space_station.py
+  # faster iteration: add `-- --quick`; skip renders: `-- --no-render`
+  ```
+- **Outputs**: `public/models/space-station.glb` (6.53 MB), preview renders
+  in `artifacts/space-station/` (`station-hero`, `station-mouth`,
+  `station-mouth-front`, `station-bay-inside`, `station-overview`,
+  `station-ring`, `station-tail`).
+- **Gotchas**: the preview camera needs `clip_end = 12000` — the default 1000
+  silently clips the spine and ring. Bevel segments multiply vertex count
+  fast (`put_box` defaults to `seg=1`; EEVEE is fine, but the GLB grows by
+  ~2× per segment). Landscape hero shots use 4 preview-only point lights in
+  the bay (removed before export). No coplanar faces: `_mirror_x` (not
+  `_mirror_y`) mirrors the (x,y) polygons of `put_prism(..., axis='z')`; slabs
+  butt against walls instead of overlapping them; decals/signs sit 0.5–0.8 u
+  proud of their surface so 24-bit depth at 500–1500 u cannot resolve them as
+  equal. **v0.96.1 coplanar audit** (Blender: same-facing triangles, normals
+  < 0.1° apart, plane gap < 0.2 u, overlap > 0.02 u²): 453 pairs / 1 928 u²
+  → 23 pairs / 60 u², all hidden. Recurring traps: two boxes of different
+  size attached to the same face share the same front/rear plane (pipe clamps
+  at the same `yy`, pod pipes ending on the block face, rib strip vs work-light
+  housing); a box placed 0.1 u proud of a larger one still z-fights (ring hub
+  housing r 95 vs spoke post r 104.1 → housing r 94); sectors that overlap
+  radially share their angular end faces (ring radiator fin 338..354 vs
+  353..357 → butt at 353); a narrowed crossbar must match the gap it spans
+  (blast-door header 121 → 97.3 u = pillar inner faces at ±48.65, a 96 u
+  header left a 0.65 u slit). Fix by butt joints, staggered positions or a
+  clear ≥ 0.5 u step, never by a 0.1 u shift.
+- **Game wiring**: `src/entities/station.js` + `src/world/station-footprint.js`;
+  see SPEC.md §19.

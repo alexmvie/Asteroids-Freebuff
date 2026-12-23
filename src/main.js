@@ -8,7 +8,7 @@ import { createLaser } from './entities/laser.js';
 import {
   densityAt,
   chunkHasNebula,
-  INITIAL_SYSTEM_SEED,
+  HOME_SYSTEM,
   NEBULA_MAX_OPACITY,
   worldToChunk,
   getActiveChunks,
@@ -73,6 +73,9 @@ import { SHADOW_LEGACY_FRUSTUM_HALF_SIZE } from './scene/lighting-constants.js';
 import { setAsteroidShadowCastDistance } from './entities/asteroid.js';
 import { loadAsteroidModels } from './entities/asteroid-models.js';
 import { createStation } from './entities/station.js';
+import { createCelestialBodies } from './systems/celestial-bodies.js';
+import { createGalaxyNavigation } from './systems/galaxy-navigation.js';
+import { createStarMap } from './ui/star-map.js';
 
 // ---- Radar radius (v0.59.0 + v0.62.0) -----------------------------------
 // Multiplier on the streaming bubble radius (= CHUNK_SIZE ×
@@ -178,6 +181,7 @@ const {
   lighting,
   capture,
   setChaseTarget,
+  snapCamera,
   updateCamera,
   updateLighting,
 } = createScene();
@@ -275,6 +279,17 @@ if (typeof window !== 'undefined') {
 // createStation never throws and never blocks boot; update(dt) spins the
 // habitat ring, chases the running lights and blinks the red beacons.
 const station = createStation({ scene });
+
+// ---- v0.96.0 — Star systems: celestial bodies + star map UI --------------
+// `celestialBodies` renders the current system's far landmarks (planets,
+// black hole, magnetar) and recolours the star rig. `starMap` owns the
+// bottom-left system chip + the hyperjump map overlay. Both are driven by
+// `applySystem()` below (after the asteroid field exists).
+const celestialBodies = createCelestialBodies({ scene });
+const starMap = createStarMap({
+  onJump: (gx, gz) => requestHyperjump(gx, gz),
+});
+if (typeof document !== 'undefined') starMap.mount(document);
 
 const showcase = createShowcase({ scene, camera, nebula, updateLighting, canvas: renderer.domElement });
 if (typeof window !== 'undefined') {
@@ -435,6 +450,74 @@ const laser = createLaser({ scene });
 //   field.getWorld()                     — world object (for powerupSystem)
 const field = createAsteroidField({ scene });
 
+// ---- v0.96.0 — Galaxy navigation + system switching ----------------------
+// The galaxy is a grid of star systems (one per sector). The ship starts in
+// the home system (0,0, seed = HOME_SYSTEM_SEED = INITIAL_SYSTEM_SEED). `applySystem()` makes a
+// system live: swaps the field seed (wipe + rebuild), shows the station only
+// in the home system, rebuilds celestial bodies + star tint, updates the chip
+// and the star-map targets.
+const navigation = createGalaxyNavigation({ start: HOME_SYSTEM });
+let currentSystem = navigation.getCurrent();
+let jumping = false;
+const JUMP_FADE_HALF_MS = 260;
+
+function applySystem(system) {
+  currentSystem = system;
+  field.setSystem(system.seed);
+  if (station && station.group) station.group.visible = !!system.hasStation;
+  celestialBodies.setSystem(system, lighting);
+  starMap.setSystem(system);
+  starMap.setTargets(navigation.getTargets());
+}
+
+/**
+ * Hyperjump to a neighbouring sector: fade to black, swap the system at the
+ * midpoint, reset the local scene (bullets, laser, particles, power-ups, ship
+ * at the origin with spawn shield, pirates back at their stations) and snap
+ * the camera. Only legal in PLAYING and only to a target in range.
+ */
+function requestHyperjump(gx, gz) {
+  if (jumping) return;
+  if (stateMachine.getState() !== State.PLAYING) return;
+  if (showcase.isActive()) return;
+  if (!navigation.canJumpTo(gx, gz)) return;
+  jumping = true;
+  starMap.close();
+  const fadeEl = typeof document !== 'undefined' ? document.getElementById('jump-fade') : null;
+  if (fadeEl) fadeEl.classList.add('jump-fade--on');
+  const arrive = () => {
+    let jump;
+    try {
+      jump = navigation.jumpTo(gx, gz);
+    } catch (err) {
+      jumping = false;
+      if (fadeEl) fadeEl.classList.remove('jump-fade--on');
+      return;
+    }
+    playerBullets.forEachActive((b, i) => playerBullets.despawn(i));
+    aiBullets.forEachActive((b, i) => aiBullets.despawn(i));
+    if (typeof laser.stop === 'function') laser.stop();
+    powerupSystem.clearAll();
+    particles.clear();
+    applySystem(jump.to);
+    ship.reset({ x: 0, y: 0, z: 0 });
+    pirate1.getShip().reset({ x: 100, y: 0, z: 80 });
+    pirate2.getShip().reset({ x: -100, y: 0, z: -80 });
+    if (typeof snapCamera === 'function') snapCamera();
+    if (typeof console !== 'undefined') {
+      console.log(`[hyperjump] ${jump.from.name} → ${jump.to.name} (${jump.to.typeLabel}) seed=0x${jump.to.seed.toString(16)}`);
+    }
+    window.setTimeout(() => {
+      if (fadeEl) fadeEl.classList.remove('jump-fade--on');
+      jumping = false;
+    }, 120);
+  };
+  window.setTimeout(arrive, JUMP_FADE_HALF_MS);
+}
+
+// Make the home system live before the first frame.
+applySystem(navigation.getCurrent());
+
 // ---- Particle system ---------------------------------------------------
 // Smoke puffs + stone debris on asteroid destruction. Updated every
 // frame in the render loop; emits on each asteroid kill in
@@ -535,7 +618,7 @@ if (aiFlightBtn) {
 // instead of bullets. Ownership is determined by comparing the
 // power-up's active collector against the AI ship.
 const aiWeapon = {
-  fire({ origin, direction, asteroids }) {
+  fire({ origin, direction, asteroids, owner = null }) {
     const aiShip = demoAi.getShip();
     if (
       powerupSystem.isLaserActive() &&
@@ -543,7 +626,8 @@ const aiWeapon = {
     ) {
       return laser.fire({ origin, direction, asteroids });
     }
-    return aiBullets.fire({ origin, direction });
+    // v0.94.1 — owner: the bullet↔ship test skips the shooter.
+    return aiBullets.fire({ origin, direction, owner });
   },
 };
 
@@ -699,6 +783,13 @@ if (typeof window !== 'undefined' && window.__app) {
     // v0.91.0 — particle system handle so the headless VFX check can
     // emit an explosion and read live sprite/spark counts.
     particles,
+    // v0.96.0 — galaxy/system handles: current system, neighbours, jump.
+    galaxy: {
+      navigation,
+      getCurrent: () => currentSystem,
+      jump: requestHyperjump,
+      celestialBodies,
+    },
   };
 }
 
@@ -795,6 +886,13 @@ if (typeof window !== 'undefined' && window.__app) {
 // bus — no player-side state mirror needed.
 let score = 0;
 
+// ---- v0.98.0 — respawn where the player died --------------------------
+// Set in `triggerPlayerDeath()` and reused by `resetRunState()`. The ship
+// respawns at the spot where the hull was lost (same position, same star
+// system) instead of being teleported back to the origin. `{0,0,0}` until
+// the first death.
+let respawnPosition = { x: 0, y: 0, z: 0 };
+
 // ---- v0.80.0 — impact response tunables --------------------------------
 // Shared by every ship-damage path (ram, bullet, laser) so the numbers
 // live in one place instead of being repeated inline per branch.
@@ -814,13 +912,18 @@ let lastLaserPulseId = 0;
 
 /**
  * End the run on a lethal hit: transition to GAME_OVER, announce it and
- * reset the hull to the spawn (which also grants the spawn shield).
+ * reset the hull in place (which also grants the spawn shield). v0.98.0:
+ * the respawn point is the position where the hull was lost.
  * Shared by the damage path and the outright-destruction path.
  */
 function triggerPlayerDeath() {
+  // v0.98.0 — remember where the hull was lost; the ship stays there
+  // (reset clears energy/velocity/buffs and grants the spawn shield) and
+  // the run restart spawns it at the same spot.
+  respawnPosition = { x: ship.position.x, y: 0, z: ship.position.z };
   stateMachine.transition(State.GAME_OVER, { finalScore: score });
   bus.emit('game:over', { finalScore: score });
-  ship.reset({ x: 0, y: 0, z: 0 });
+  ship.reset(respawnPosition);
 }
 
 /**
@@ -888,15 +991,15 @@ function resetRunState() {
   playerBullets.forEachActive((b, i) => playerBullets.despawn(i));
   aiBullets.forEachActive((b, i) => aiBullets.despawn(i));
   score = 0;
-  ship.reset({ x: 0, y: 0, z: 0 }); // also clears energy + buffs + emits energy:changed
-  // Wipe the world + entities. The next render-loop tick will
-  // re-populate the bubble around the ship's reset position.
-  field.clearAll();
+  // v0.98.0 — respawn at the spot where the player lost the hull (in the
+  // system he was in). No trip back to Kestrel / the origin.
+  ship.reset(respawnPosition); // also clears energy + buffs + emits energy:changed
   // Wipe the power-up state. The next PLAYING tick will spawn
   // a fresh power-up.
   powerupSystem.clearAll();
   // Clear lingering explosion particles from the previous run.
   particles.clear();
+  starMap.close();
   bus.emit('score:changed', { score });
 }
 
@@ -912,7 +1015,8 @@ const playerWeapon = {
     if (powerupSystem.isLaserActive()) {
       return laser.fire({ origin: ship.position, direction, asteroids });
     }
-    return playerBullets.fire({ origin: ship.position, direction });
+    // v0.94.1 — owner: the bullet↔ship test skips the shooter.
+    return playerBullets.fire({ origin: ship.position, direction, owner: ship });
   },
 };
 
@@ -932,6 +1036,22 @@ const input = createInputSystem({
   },
   getGameState: () => ({ state: stateMachine.getState() }),
 });
+
+// ---- v0.96.0 — Star map key (J) -----------------------------------------
+// `J` toggles the star map in PLAYING (and only there: in DEMO any key starts
+// the game, in GAME_OVER the overlay owns the screen). Closing on leaving
+// PLAYING keeps the map from hanging over the GAME OVER screen.
+if (typeof window !== 'undefined') {
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'KeyJ' || e.repeat) return;
+    if (showcase.isActive()) return;
+    if (stateMachine.getState() !== State.PLAYING) return;
+    if (jumping) return;
+    e.preventDefault();
+    starMap.toggle();
+  });
+}
+stateMachine.onExit(State.PLAYING, () => starMap.close());
 
 // ---- Collision ---------------------------------------------------------
 /**
@@ -999,32 +1119,48 @@ function processCollisions(dt) {
   const shipHash = createSpatialHash({ cellSize: 8 });
   shipHash.rebuild(shipTargets);
 
-  // ---- Asteroid hash: built ONCE per frame ---------------------------
+  // ---- Asteroid broad-phase: built ONCE per frame --------------------
   // v0.76.0 — the pair pass now uses the broad-phase too (it was the
   // last O(n²) sweep left: ~45K pair tests at ~300 asteroids). The old
   // comment here argued a pre-pass hash goes stale because
   // `resolveAsteroidCollision` mutates positions. That is true in
   // principle but not in practice: the separation push is a fraction
-  // of a unit and the cells are 16u wide, so a pair can be missed for
+  // of a unit and the cells are 126u wide, so a pair can be missed for
   // at most one frame, and only at a cell border. The index mapping is
   // untouched (only positions move), so this same hash stays valid for
-  // the powerup + bullet queries further down.
+  // the ship, powerup and bullet queries further down.
   //
-  // v0.86.0 — cellSize covers the largest rock↔rock pair: a titan can have
-  // a 300u radius, so two of them close at 2 x 300 + ASTEROID_GAP. The 3x3
-  // query only guarantees a reach of ONE cell, so the old 16u cell (tuned
-  // for 5u rocks) would have made the big landmarks invisible to the
-  // broad-phase. The field is sparse (about 4 bodies per 200u chunk), so
-  // the larger cells cost almost nothing.
-  const asteroidHash = createSpatialHash({ cellSize: 2 * MAX_ASTEROID_RADIUS + ASTEROID_GAP });
-  asteroidHash.rebuild(asteroids);
+  // v0.96.1 — ONE hash for every query. It holds the bodies <= 60u (96 % of
+  // the field) in 126u cells (`2 x 60 + ASTEROID_GAP`), so the 3x3 query is
+  // tiny and still covers a 63u ship/rock reach. The ~21 larger bodies
+  // (60..30 000u, incl. the giants) go into a direct-scan list instead: a
+  // cell sized for a 30 000u giant (60 006u) put every body of the
+  // 1700-strong bubble into ONE bucket, so the pair pass degraded to O(N²)
+  // (~1.5M tests/frame, 26 ms). Direct testing 21 bodies costs nothing.
+  // The hash stores original array indices, so every collision helper
+  // still returns indices into the full `asteroids` array.
+  const SMALL_MAX_RADIUS = 60;
+  const asteroidHash = createSpatialHash({ cellSize: 2 * SMALL_MAX_RADIUS + ASTEROID_GAP });
+  /** @type {Array<{ index: number, entity: any }>} */
+  const largeAsteroids = [];
+  const largeSet = new Set();
+  asteroidHash.clear();
+  for (let i = 0; i < asteroids.length; i++) {
+    const a = asteroids[i];
+    if (a.getRadius() > SMALL_MAX_RADIUS) {
+      largeAsteroids.push({ index: i, entity: a });
+      largeSet.add(a);
+    } else {
+      asteroidHash.insert(a, i);
+    }
+  }
 
   // ---- Asteroid ↔ asteroid (push apart + elastic bounce) ------------
   // Runs in EVERY non-GAME_OVER state so the AI's demo field looks
   // dynamic. Resolved BEFORE bullet/laser checks so the new positions
   // are settled before the destruction pass.
   {
-    const pairs = findAsteroidPairs(asteroids, { spatialHash: asteroidHash });
+    const pairs = findAsteroidPairs(asteroids, { spatialHash: asteroidHash, directSet: largeSet });
     for (const { i, j } of pairs) {
       resolveAsteroidCollision(asteroids[i], asteroids[j]);
     }
@@ -1046,6 +1182,7 @@ function processCollisions(dt) {
       ships: shipTargets,
       asteroids,
       spatialHash: asteroidHash,
+      large: largeAsteroids,
     });
     for (const { shipIndex, asteroidIndex } of impacts) {
       const s = shipTargets[shipIndex];
@@ -1115,7 +1252,7 @@ function processCollisions(dt) {
   {
     const pending = powerupSystem.getPendingSpawn();
     if (pending) {
-      const pidx = findAsteroidPowerupIndex({ asteroids, powerup: pending, spatialHash: asteroidHash });
+      const pidx = findAsteroidPowerupIndex({ asteroids, powerup: pending, spatialHash: asteroidHash, large: largeAsteroids });
       if (pidx >= 0) {
         resolveAsteroidPowerupCollision(asteroids[pidx], pending);
       }
@@ -1132,7 +1269,12 @@ function processCollisions(dt) {
   // v0.64.x: spatialHash broad-phase. ~30 candidates per bullet vs
   // 300, regardless of bullet count.
   const activePool = state === State.DEMO ? aiBullets : playerBullets;
-  const bulletHits = findBulletHits({ asteroids, bullets: activePool, dt, spatialHash: asteroidHash });
+  // v0.93.0 — pass the camera so bullet↔asteroid runs the two-stage
+  // screen-accurate test (bounding sphere, then mesh triangles against the
+  // camera wedge through the bullet's swept path). The camera position is
+  // the previous frame's (updateCamera runs later in tick), which is within
+  // one frame of the rendered view.
+  const bulletHits = findBulletHits({ asteroids, bullets: activePool, dt, spatialHash: asteroidHash, camera });
   const asteroidsToRemove = new Set();
   for (const hit of bulletHits) {
     activePool.despawn(hit.bulletIndex);
@@ -1150,18 +1292,24 @@ function processCollisions(dt) {
   // starts with PIRATE_MAX_HP; on HP=0 the pirate is disposed.
   // v0.64.x: spatialHash (over ship positions). The hull-mounted set
   // is tiny (3-4 ships), so speedup is marginal but consistent.
+  // v0.94.1 — in DEMO the player hull is hidden at the origin and must not
+  // be a bullet target: pirate shots would drain (or kill) the idle hull
+  // behind the attract screen. It joins the target list in PLAYING only.
+  const bulletShips = state === State.PLAYING ? shipTargets : shipTargets.filter((s) => s !== ship);
+  const bulletShipHash = bulletShips === shipTargets ? shipHash : createSpatialHash({ cellSize: 8 });
+  if (bulletShipHash !== shipHash) bulletShipHash.rebuild(bulletShips);
   for (const bullets of [playerBullets, aiBullets]) {
     const shipHits = findBulletShipHits({
       bullets,
-      ships: shipTargets,
+      ships: bulletShips,
       bulletRadius: BULLET_RADIUS,
       shipRadius: SHIP_RADIUS,
       dt,
-      spatialHash: shipHash,
+      spatialHash: bulletShipHash,
     });
     for (const { bulletIndex, shipIndex } of shipHits) {
       bullets.despawn(bulletIndex);
-      const target = shipTargets[shipIndex];
+      const target = bulletShips[shipIndex];
       if (target === ship) {
         // v0.61.0 — shield absorbs the hit. Bullet despawns (clean
         // up) but no damage applied + no GAME_OVER + no ship.reset().
@@ -1259,8 +1407,10 @@ function processCollisions(dt) {
     const destroyedVel = typeof a.getVelocity === 'function' ? a.getVelocity() : null;
     const asteroidRadius = a.spec ? a.spec.radius : 2;
     const childSpecs = a.split();
-    a.dispose();
-    asteroids.splice(idx, 1);
+    // v0.92.0 — field.removeEntity() detaches the body from its owner
+    // (chunk batch or giant streaming set), disposes it, and remembers a
+    // destroyed giant so it cannot stream back in on return.
+    field.removeEntity(a);
     // ---- Explosion particle effect ----------------------------
     particles.emitExplosion(destroyedPos, asteroidRadius, { velocity: destroyedVel });
     for (const spec of childSpecs) {
@@ -1659,6 +1809,8 @@ function tick(dt) {
   field.update(ship.position, dt, camera);
   // v0.91.0 — station animation: habitat ring spin + light chase/beacons.
   station.update(dt);
+  // v0.96.0 — current system's far landmarks (planet spin, pulses).
+  celestialBodies.update(dt);
   // AI is self-gating — calls update() every frame; the AI pauses
   // itself when disabled (outside DEMO). See onEnter/onExit above.
   demoAi.update(dt);
@@ -1705,7 +1857,7 @@ function tick(dt) {
   // against the threshold. We import `chunkHasNebula` directly so
   // the predicate is the single source of truth in src/world/.
   const shipChunk = worldToChunk(ship.position);
-  const inNebula = chunkHasNebula({ cx: shipChunk.cx, cz: shipChunk.cz, systemSeed: INITIAL_SYSTEM_SEED });
+  const inNebula = chunkHasNebula({ cx: shipChunk.cx, cz: shipChunk.cz, systemSeed: currentSystem.seed });
   nebula.setOpacityTarget(inNebula ? NEBULA_MAX_OPACITY : 0);
 
   // ---- Nebula debug overlay (per-chunk threshold markers) -----------
@@ -1714,7 +1866,7 @@ function tick(dt) {
   // overlay shows the same per-chunk densities the threshold
   // decision is based on.
   if (nebulaDebug.isEnabled()) {
-    nebulaDebug.update(ship.position, (cx, cz) => densityAt(cx, cz, INITIAL_SYSTEM_SEED));
+    nebulaDebug.update(ship.position, (cx, cz) => densityAt(cx, cz, currentSystem.seed));
   }
 
   // v0.76.0 — draw-call counter. `renderer.info.autoReset` is false (see

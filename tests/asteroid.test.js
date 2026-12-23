@@ -14,9 +14,10 @@ import {
   ASTEROID_FADE_END_DISTANCE,
 } from '../src/world/chunk-constants.js';
 
-// v0.87.0 — distance fade: a body that streams in at the bubble edge must
-// start at zero size, so a 100..300u rock cannot be seen to pop.
-test('v0.87.0 — a body fades out over the fade band (no pop at the bubble edge)', () => {
+// v0.87.0 / v0.95.2 — distance fade: a body that streams in at the bubble
+// edge must start at zero size, so a 100..300u rock cannot be seen to pop.
+// The band is measured on SURFACE distance (camera distance - body radius).
+test('v0.95.2 — a body fades out over the surface-distance band (no pop, no soap-bubble growth)', () => {
   const scene = new THREE.Scene();
   const spec = {
     id: 'fade-0-0-5-0-0',
@@ -41,21 +42,24 @@ test('v0.87.0 — a body fades out over the fade band (no pop at the bubble edge
   body.update(0.016, camAt(50));
   assert.ok(Math.abs(scaleNow() - 1) < 1e-9, 'full size next to the camera');
 
-  body.update(0.016, camAt(ASTEROID_FADE_START_DISTANCE));
+  const R = spec.radius;
+  body.update(0.016, camAt(ASTEROID_FADE_START_DISTANCE + R));
   assert.ok(Math.abs(scaleNow() - 1) < 1e-9, 'still full size at the fade start');
 
   const mid = (ASTEROID_FADE_START_DISTANCE + ASTEROID_FADE_END_DISTANCE) / 2;
-  body.update(0.016, camAt(mid));
+  body.update(0.016, camAt(mid + R));
   assert.ok(Math.abs(scaleNow() - 0.5) < 1e-9, `half size at the band middle, got ${scaleNow()}`);
 
-  body.update(0.016, camAt(ASTEROID_FADE_END_DISTANCE));
-  assert.equal(scaleNow(), 0, 'zero size at the bubble edge');
+  body.update(0.016, camAt(ASTEROID_FADE_END_DISTANCE + R));
+  assert.equal(scaleNow(), 0, 'zero size at the fade end');
+  assert.equal(body.mesh.visible, false, 'a fully faded body is not drawn');
 
   // Coming back in restores the base scale exactly (non-uniform scales
   // from the baked models must survive the fade).
   body.update(0.016, camAt(50));
   assert.ok(Math.abs(body.mesh.scale.x - base.x) < 1e-9, 'fade restores the base scale');
   assert.ok(Math.abs(body.mesh.scale.y - base.y) < 1e-9, 'fade keeps the non-uniform base scale');
+  assert.equal(body.mesh.visible, true, 'a near body is drawn again');
 
   body.dispose();
 });
@@ -622,4 +626,123 @@ test('boulderContribution: sharpness steepens the falloff (rock vs hill)', () =>
   const hard = boulderContribution(dir, { ...b, sharpness: 4.0 });
   // At t=0.7, (1-t²)=0.51; 0.51^1.5 ≈ 0.36 vs 0.51^4 ≈ 0.068.
   assert.ok(hard < soft, `sharpness 4 should fall off faster than 1.5 (${hard} vs ${soft})`);
+});
+
+test('v0.97.0 — giant body: one-hit destroy, opaque fogged material, no opacity/scale fade', () => {
+  const scene = new THREE.Scene();
+  const radius = 500;
+  const spec = {
+    id: 'g-6-0-0',
+    shape: 'craggy_rock',
+    position: { x: 0, y: 0, z: 0 },
+    radius,
+    size: 3,
+    axis: { x: 0, y: 1, z: 0 },
+    spin: 0.05,
+    velocity: { x: 0, y: 0, z: 0 },
+    seed: 77,
+    giant: true,
+  };
+  const body = createAsteroidFromSpec({ spec, scene });
+  assert.deepEqual(body.split(), [], 'a giant is destroyed by one hit');
+  let mat = null;
+  body.mesh.traverse((o) => { if (o.isMesh && !mat) mat = o.material; });
+  assert.ok(mat, 'giant has a mesh material');
+  assert.notEqual(mat.fog, false, 'giant uses the normal scene fog');
+  assert.notEqual(mat.transparent, true, 'giant is opaque');
+  assert.equal(body.mesh.userData.giantMaterial, undefined, 'no per-entity giant material');
+  const base = body.mesh.scale.clone();
+  const camAt = (d) => {
+    const c = new THREE.PerspectiveCamera();
+    c.position.set(d, 0, 0);
+    return c;
+  };
+
+  for (const d of [2 * radius, 5 * radius, 10 * radius, 20 * radius]) {
+    body.update(0.016, camAt(d));
+    assert.equal(body.mesh.visible, true, `giant stays visible at ${d / radius}R (fog handles the stream edge)`);
+    assert.equal(mat.opacity, 1, 'opacity is never faded');
+    for (let i = 0; i < 3; i++) {
+      assert.equal(body.mesh.scale.getComponent(i), base.getComponent(i), 'giant is never shrunk by the small-rock fade');
+    }
+  }
+  // A per-entity (owned) material is still released on dispose().
+  let disposedOwned = false;
+  body.mesh.userData.ownedMaterial = { dispose() { disposedOwned = true; } };
+  body.dispose();
+  assert.equal(disposedOwned, true, 'dispose() releases the owned material');
+});
+
+// v0.93.0 — the bullet narrow-phase tests the visible mesh along the camera
+// ray, so a rim shot outside the play-plane sphere still hits.
+test('v0.93.0 — hitTestBulletPath hits a mesh triangle projected outside the sphere, misses far away', () => {
+  const scene = new THREE.Scene();
+  const spec = {
+    id: 'rim-0',
+    position: { x: 0, y: 0, z: 0 },
+    radius: 20,
+    size: 2,
+    axis: { x: 0, y: 1, z: 0 },
+    spin: 0.2,
+    velocity: { x: 0, y: 0, z: 0 },
+    seed: 12345,
+    shape: 'craggy_rock',
+  };
+  const body = createAsteroidFromSpec({ spec, scene });
+  const camPos = new THREE.Vector3(0, 7, 30);
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.copy(camPos);
+  body.update(0.016, camera);
+  body.mesh.updateMatrixWorld(true);
+  assert.ok(body.getHitRadius() >= spec.radius, 'hit radius covers the mesh');
+
+  // Find a visible triangle whose centroid projects from the camera onto
+  // the play plane OUTSIDE the sphere's cross-section (r = 20).
+  const lod = body.mesh.userData.lod;
+  let levelObj = lod.levels[lod.getCurrentLevel()].object;
+  let testMesh = null;
+  if (levelObj.isMesh) testMesh = levelObj;
+  else levelObj.traverse((o) => { if (!testMesh && o.isMesh) testMesh = o; });
+  assert.ok(testMesh, 'active LOD has a mesh');
+  const pos = testMesh.geometry.attributes.position;
+  const index = testMesh.geometry.index;
+  const triCount = Math.floor((index ? index.count : pos.count) / 3);
+  const centroid = new THREE.Vector3();
+  const v = new THREE.Vector3();
+  let rimPoint = null;
+  for (let t = 0; t < triCount && !rimPoint; t++) {
+    centroid.set(0, 0, 0);
+    for (let k = 0; k < 3; k++) {
+      const vi = index ? index.getX(t * 3 + k) : t * 3 + k;
+      v.set(pos.getX(vi), pos.getY(vi), pos.getZ(vi));
+      testMesh.localToWorld(v);
+      centroid.add(v);
+    }
+    centroid.multiplyScalar(1 / 3);
+    if (centroid.y <= 0.2 || centroid.y >= camPos.y - 0.3) continue;
+    const k = camPos.y / (camPos.y - centroid.y);
+    const qx = camPos.x + k * (centroid.x - camPos.x);
+    const qz = camPos.z + k * (centroid.z - camPos.z);
+    if (Math.hypot(qx, qz) > spec.radius * 1.02) {
+      rimPoint = { x: qx, z: qz };
+    }
+  }
+  assert.ok(rimPoint, 'found a triangle that projects outside the sphere');
+  // The old sphere test would reject this point (outside the plane circle),
+  // but the ray from the camera goes through the mesh → hit.
+  assert.ok(Math.hypot(rimPoint.x, rimPoint.z) > spec.radius);
+  assert.equal(
+    body.hitTestBulletPath(camPos.x, camPos.y, camPos.z, rimPoint.x, 0, rimPoint.z, rimPoint.x, 0, rimPoint.z),
+    true,
+    'rim shot through the mesh counts as a hit',
+  );
+  // A short swept segment around that point also hits.
+  assert.equal(
+    body.hitTestBulletPath(camPos.x, camPos.y, camPos.z, rimPoint.x, 0, rimPoint.z + 0.5, rimPoint.x, 0, rimPoint.z - 0.5),
+    true,
+    'swept rim shot counts as a hit',
+  );
+  // A bullet nowhere near the asteroid misses.
+  assert.equal(body.hitTestBulletPath(camPos.x, camPos.y, camPos.z, 500, 0, 500, 500, 0, 500), false);
+  body.dispose();
 });

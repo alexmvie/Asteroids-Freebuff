@@ -2,10 +2,12 @@
  * Pure functions for the chunked asteroid-field world.
  * See SPEC.md for the full design rationale.
  *
- * @fileoverview No side effects, no Three.js, no DOM, no global state.
- *   Every public function in this module is a pure function of its inputs
- *   (modulo the cost of constructing an internal simplex permutation per
- *   call, which is deterministic given the same `systemSeed`).
+ * @fileoverview No side effects, no Three.js, no DOM. Every public function
+ *   in this module is a pure function of its inputs (modulo the cost of
+ *   constructing an internal simplex permutation per call, which is
+ *   deterministic given the same `systemSeed`). The only module-level state
+ *   is the deterministic giant-placer cache keyed by `systemSeed` (a
+ *   speed-up only — the returned bodies never depend on cache state).
  */
 import { mulberry32 } from './rng.js';
 import { makeSimplex2 } from './noise.js';
@@ -25,7 +27,7 @@ import {
   MIN_ASTEROID_RADIUS,
   // v0.85.0 — lattice spawner (size classes, gap, spawn clearance).
   ASTEROID_SPAWN_CLASSES,
-  // v0.90.0 — giant bands (300u..30 000u): own lattice placer + streaming.
+  // v0.92.0 — giant bands (300u..30 000u): own lattice placer + streaming.
   ASTEROID_GIANT_CLASSES,
   ASTEROID_FIELD_MAX_RADIUS,
   GIANT_STREAM_FACTOR,
@@ -429,7 +431,7 @@ function buildSite(cls, i, j, systemSeed, sampleOccupancy) {
 
   // v0.87.0 — the cluster gate is thinned to zero around the player's
   // spawn point, so the start is a void and not the rim of a cluster.
-  // v0.90.0 — giant bands skip the small-rock cluster gate: their density
+  // v0.92.0 — giant bands skip the small-rock cluster gate: their density
   // comes from ASTEROID_GIANT_FILLS alone (see chunk-constants.js), so a
   // giant can also sit in an otherwise empty region and act as a landmark.
   const gate = cls.giant ? 1 : sampleOccupancy(x, z);
@@ -562,7 +564,7 @@ function createSitePlacer(systemSeed, sampleOccupancy, classes, opts = {}) {
     }
     if (body && losesToSibling(classIdx, i, j, body)) body = null;
     if (body && touchesBigger(classIdx, body)) body = null;
-    // v0.90.0 — field bodies also stay out of every giant (a big rock is a
+    // v0.92.0 — field bodies also stay out of every giant (a big rock is a
     // solid wall, not a background picture with small rocks inside it).
     if (body && extraOverlap && extraOverlap(body)) body = null;
 
@@ -574,7 +576,7 @@ function createSitePlacer(systemSeed, sampleOccupancy, classes, opts = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// v0.90.0 — Giant streaming layer (bands > 300u)
+// v0.92.0 — Giant streaming layer (bands > 300u)
 // ---------------------------------------------------------------------------
 //
 // Chunk streaming keeps a 9x9 chunk bubble around the ship. A 300u..30 000u
@@ -599,11 +601,11 @@ function getGiantPlacer(systemSeed) {
 }
 
 /**
- * v0.90.0 — Every giant body that is visible from (x, z), as AsteroidSpecs.
+ * v0.92.0 — Every giant body that is visible from (x, z), as AsteroidSpecs.
  *
  * A giant is returned while its CENTRE is within `factor * radius` of the
- * point (`factor` = GIANT_STREAM_FACTOR = 6.5). Its opacity fade ends at
- * 6 x radius (see GIANT_FADE_OUTER_FACTOR), so the streaming range is a
+ * point (`factor` = GIANT_STREAM_FACTOR = 10.5). Its opacity fade ends at
+ * 10 x radius (see GIANT_FADE_OUTER_FACTOR), so the streaming range is a
  * little wider than the visible range and nothing pops in or out. The
  * scan covers every lattice cell of every giant band that can contain a
  * body within `factor * band.maxRadius`; the placer cache makes repeated
@@ -646,7 +648,7 @@ export function collectGiantsNear({ systemSeed, x, z, factor = GIANT_STREAM_FACT
 }
 
 /**
- * v0.90.0 — Giant bodies whose surface can reach into a world rectangle.
+ * v0.92.0 — Giant bodies whose surface can reach into a world rectangle.
  * Used by generateChunk so a small field body is never placed inside a giant.
  *
  * @param {ReturnType<typeof getGiantPlacer>} placer
@@ -703,7 +705,7 @@ export function generateChunk(id) {
   if (density >= DENSITY_FLOOR) {
     const sampleOccupancy = createSpawnOccupancy(id.systemSeed);
 
-    // v0.90.0 — field bodies must stay out of giants. Collect the giant
+    // v0.92.0 — field bodies must stay out of giants. Collect the giant
     // bodies that can touch this chunk once, then test each candidate
     // against that short list (usually empty).
     const giantPlacer = getGiantPlacer(id.systemSeed);

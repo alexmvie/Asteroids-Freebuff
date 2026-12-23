@@ -54,6 +54,28 @@
          survives reloads. The children keep their existing
          data-ai-debug-root + data-debug-hud-root attributes so
          main.js's mount() calls work unchanged. -->
+    <!-- v0.96.0 — star systems: bottom-left system chip + star map overlay
+         (hyperjump to one of the current system's neighbours) + jump fade.
+         Wired in src/main.js via src/ui/star-map.js. -->
+    <div id="system-bar" class="system-bar" data-system-bar>
+      <span class="system-bar__label">SYSTEM</span>
+      <span class="system-bar__name" data-system="name">—</span>
+      <span class="system-bar__type" data-system="type"></span>
+      <button id="system-map-toggle" class="system-bar__button" type="button"
+              data-system="toggle" aria-pressed="false">STAR MAP · J</button>
+    </div>
+    <div id="star-map" class="star-map" data-star-map aria-hidden="true">
+      <div class="star-map__panel" role="dialog" aria-label="Star map">
+        <div class="star-map__header">
+          <span class="star-map__title">STAR MAP</span>
+          <span class="star-map__current" data-star-map="current"></span>
+          <button class="star-map__close" type="button" data-star-map="close">CLOSE · J</button>
+        </div>
+        <div class="star-map__hint" data-star-map="hint"></div>
+        <div class="star-map__grid" data-star-map="grid"></div>
+      </div>
+    </div>
+    <div id="jump-fade" class="jump-fade" data-jump-fade aria-hidden="true"></div>
     <div id="debug-column" class="debug-column">
       <button id="debug-column-toggle" class="debug-column__toggle" type="button"
               aria-expanded="true" title="Collapse debug panels"

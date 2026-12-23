@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ASTEROID_FIELD_MAX_RADIUS } from '../world/chunk-constants.js';
 
 // ---------------------------------------------------------------------------
 // v0.79.0 — Real NASA shape-model library for the asteroid field.
@@ -72,8 +73,17 @@ export function lodDistancesFor(count) {
   return [0];
 }
 
-/** Unit-radius geometry scale per variant is baked in; this is the jitter. */
-const SCALE_JITTER = 0.14;
+/**
+ * Per-instance non-uniform stretch of a unit-radius baked body.
+ *
+ * v0.92.0 — raised 0.14 -> 0.62: the user wants many more rocks that do NOT
+ * look like a sphere. 0.62 lets the shortest axis drop to ~0.55 of the
+ * longest one (max axis is normalised to 1.0 below, so the rim stays inside
+ * the collision sphere), which turns the rounder NASA archetypes into
+ * visibly ellipsoidal / lumpy bodies while keeping every vertex inside the
+ * hit sphere the collision layer tests against.
+ */
+const SCALE_JITTER = 0.62;
 
 let library = null;
 let loadPromise = null;
@@ -170,9 +180,10 @@ export function loadAsteroidModels({ baseUrl = '/models/asteroids', shapes = MOD
           console.warn('[asteroid-models] an archetype GLB was unusable — skipping');
           continue;
         }
-        // Matte regolith, physically dark. The photographic albedo already
-        // carries the real reflectance, so the tint stays white (the
-        // procedural path's ALBEDO_TINT_BY_SET correction does not apply).
+        // Matte regolith. v0.97.0 — the library is rebuilt with the LOLA
+        // DEM + lunar albedo recipe (`build_baked_asteroid_library.py`),
+        // so the baked albedo already carries the reflectance; the tint
+        // stays white.
         for (const variant of parsed.variants) {
           const mat = variant.material;
           if (!mat || !mat.isMeshStandardMaterial) continue;
@@ -289,9 +300,54 @@ export function pickAsteroidVariant(lib, spec) {
  * @param {{ lib?: object, spec: object }} opts
  * @returns {import('three').Group | null}
  */
+/**
+ * v0.92.0 — Is this spec a giant body (own streaming layer)?
+ * A giant is flagged (`spec.giant`) or simply larger than the 300u field
+ * ceiling. One helper so every render layer uses the same predicate.
+ *
+ * @param {object} spec
+ * @returns {boolean}
+ */
+export function isGiantSpec(spec) {
+  return !!(spec && (spec.giant || spec.radius > ASTEROID_FIELD_MAX_RADIUS));
+}
+
 export function buildAsteroidFromLibrary({ lib = library, spec } = {}) {
   const picked = pickAsteroidVariant(lib, spec);
   if (!picked) return null;
+
+  // v0.92.0 — giant bodies (radius > 300u, streamed by collectGiantsNear):
+  // ONE mesh at the finest baked LOD, no LOD switching (every LOD distance
+  // is meaningless for a body that is kilometres wide).
+  // v0.97.0 — giants use the SAME fogged, opaque shared material as every
+  // field rock: the scene fog hides them completely at their 10.5R stream
+  // boundary (0.0018 density leaves ~1e-14 of the light there) and lets them
+  // emerge like any other rock. The old fog-free translucent clone read as
+  // a dark ghost that bloomed in over 7R of travel; there is no per-entity
+  // material anymore.
+  const isGiant = isGiantSpec(spec);
+  if (isGiant) {
+    const giant = new THREE.Group();
+    const geometry = picked.lods[picked.lods.length - 1];
+    const material = picked.material || picked.archetype.material;
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    const lod = new THREE.LOD();
+    lod.addLevel(mesh, 0);
+    giant.add(lod);
+    const r = spec.radius;
+    giant.scale.set(r * picked.jitter.sx, r * picked.jitter.sy, r * picked.jitter.sz);
+    lod.quaternion.copy(picked.jitter.tilt);
+    giant.userData.lod = lod;
+    giant.userData.meshes = [mesh];
+    giant.userData.giant = true;
+    // Geometry + material are shared with the rest of the field.
+    giant.userData.sharedAssets = true;
+    giant.userData.ensureLodForDistance = () => {};
+    giant.userData.ensureAllLodLevels = () => {};
+    return giant;
+  }
 
   const group = new THREE.Group();
   const lod = new THREE.LOD();

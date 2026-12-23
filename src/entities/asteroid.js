@@ -18,7 +18,66 @@ import {
 // rest of the shadow tunables in the scene layer).
 import { SHADOW_CAST_DISTANCE } from '../scene/lighting-constants.js';
 // v0.79.0 — pre-baked real NASA shape models (see asteroid-models.js).
-import { buildAsteroidFromLibrary, getAsteroidModelLibrary } from './asteroid-models.js';
+import { buildAsteroidFromLibrary, getAsteroidModelLibrary, isGiantSpec } from './asteroid-models.js';
+// v0.93.0 — pure narrow-phase geometry (camera wedge vs mesh triangles).
+import { cameraWedgeIntersectsMesh } from '../systems/collision.js';
+
+// ---------------------------------------------------------------------------
+// v0.93.0 — mesh narrow-phase caches.
+//
+// `_geometryTriangles` holds a flat triangle soup (9 floats per triangle) per
+// BufferGeometry. Library geometries are shared across the whole field, so
+// each (archetype, variant, LOD) is expanded once. `_geometryBounds` holds
+// the max vertex distance from the geometry origin (the bounding-sphere
+// radius in local space). Both are lazy: only a geometry that a bullet
+// actually queries pays for its cache.
+// ---------------------------------------------------------------------------
+const _geometryTriangles = new WeakMap();
+const _geometryBounds = new WeakMap();
+const _invMatrix = new THREE.Matrix4();
+const _localCam = new THREE.Vector3();
+const _localPrev = new THREE.Vector3();
+const _localCur = new THREE.Vector3();
+
+/** Max distance of any vertex from the geometry origin (local units). */
+function getGeometryBound(geometry) {
+  let bound = _geometryBounds.get(geometry);
+  if (bound) return bound;
+  const pos = geometry && geometry.attributes && geometry.attributes.position;
+  let maxR = 0;
+  if (pos) {
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      const r = Math.hypot(x, y, z);
+      if (r > maxR) maxR = r;
+    }
+  }
+  bound = { maxVertexRadius: maxR };
+  _geometryBounds.set(geometry, bound);
+  return bound;
+}
+
+/** Flat triangle soup for one geometry (indexed or non-indexed). */
+function getGeometryTriangles(geometry) {
+  let entry = _geometryTriangles.get(geometry);
+  if (entry) return entry;
+  const pos = geometry && geometry.attributes && geometry.attributes.position;
+  const index = geometry ? geometry.index : null;
+  const triCount = pos ? Math.floor((index ? index.count : pos.count) / 3) : 0;
+  const tris = new Float32Array(triCount * 9);
+  for (let t = 0; t < triCount; t++) {
+    for (let k = 0; k < 3; k++) {
+      const vi = index ? index.getX(t * 3 + k) : t * 3 + k;
+      const o = t * 9 + k * 3;
+      tris[o] = pos.getX(vi);
+      tris[o + 1] = pos.getY(vi);
+      tris[o + 2] = pos.getZ(vi);
+    }
+  }
+  entry = { tris, triCount, maxVertexRadius: getGeometryBound(geometry).maxVertexRadius };
+  _geometryTriangles.set(geometry, entry);
+  return entry;
+}
 
 // ---------------------------------------------------------------------------
 // Deterministic 3D value noise + fbm (fractal Brownian motion). Used to
@@ -847,13 +906,22 @@ function applyCastShadow(root, cast) {
 }
 
 function buildAsteroidMesh(spec) {
+  // v0.92.0 — giant bodies (> ASTEROID_FIELD_MAX_RADIUS = 300u) are a
+  // separate streaming layer: one detailed mesh, fog-free transparent
+  // material, no LOD switching, no shadow casting.
+  const isGiant = isGiantSpec(spec);
   // v0.79.0 — REAL body shapes take priority once the model library is
   // loaded: 5 public-domain NASA shape models (Bennu, Itokawa, Eros,
   // Phobos, Vesta) x 3 variants x 3 LOD tiers, each with its real
   // photographic albedo. The procedural builders below remain the
   // fallback for Node tests and for a failed/absent asset load, so the
   // entity contract is identical either way.
-  const fromLibrary = buildAsteroidFromLibrary({ lib: getAsteroidModelLibrary(), spec });
+  // v0.92.x — `spec.procedural === true` forces the procedural builder even
+  // when the NASA library is loaded (the asset viewer lists the fallback
+  // shapes next to the real models).
+  const fromLibrary = spec.procedural === true
+    ? null
+    : buildAsteroidFromLibrary({ lib: getAsteroidModelLibrary(), spec });
   if (fromLibrary) {
     fromLibrary.position.set(spec.position.x, spec.position.y, spec.position.z);
     return fromLibrary;
@@ -881,6 +949,11 @@ function buildAsteroidMesh(spec) {
   const textureIdx = ((spec.seed >> 3) % 5) + 1; // 1 through 5
 
   const material = createAsteroidMaterial(textureIdx);
+  if (isGiant) {
+    // v0.97.0 — giants are opaque, fogged rocks (see the library branch in
+    // asteroid-models.js); only the giant flag is needed.
+    group.userData.giant = true;
+  }
   const radius = spec.radius;
 
   const ox = rng() * 1000;
@@ -972,11 +1045,24 @@ function buildAsteroidMesh(spec) {
     // far tier (detail 5) is built at spawn. The pile layout stays
     // deterministic across tiers (seeded), so all three levels show
     // the same arrangement regardless of when they are built.
-    const lazy = createLazyLod((detail) => buildLobes(detail));
-    lod = lazy.lod;
-    group.add(lod);
-    group.userData.ensureLodForDistance = lazy.ensureForDistance;
-    group.userData.ensureAllLodLevels = lazy.ensureAll;
+    if (isGiant) {
+      // No LOD switch by camera distance for a giant: it fills the screen
+      // from far away, so it gets one detailed pile for its whole life.
+      lod = new THREE.LOD();
+      const body = buildLobes(LOD_MID_DETAIL);
+      applyCastShadow(body, false);
+      body.traverse((obj) => { if (obj.isMesh) obj.receiveShadow = false; });
+      lod.addLevel(body, 0);
+      group.add(lod);
+      group.userData.ensureLodForDistance = () => {};
+      group.userData.ensureAllLodLevels = () => {};
+    } else {
+      const lazy = createLazyLod((detail) => buildLobes(detail));
+      lod = lazy.lod;
+      group.add(lod);
+      group.userData.ensureLodForDistance = lazy.ensureForDistance;
+      group.userData.ensureAllLodLevels = lazy.ensureAll;
+    }
   } else {
     // Single-mesh LOD shapes: crystalline, cratered potato, torus, or
     // craggy rock. The geometry builder is selected once per detail
@@ -1006,15 +1092,25 @@ function buildAsteroidMesh(spec) {
     // first proximity. The close tier's 3380-tris mesh carries the
     // crater / boulder / micro-noise relief the user asked for up
     // close (v0.72.5: doubled to detail 12).
-    const lazy = createLazyLod((detail) => {
-      const meshLevel = new THREE.Mesh(getGeom(detail), material);
-      tagForShadows(meshLevel);
-      return meshLevel;
-    });
-    lod = lazy.lod;
-    group.add(lod);
-    group.userData.ensureLodForDistance = lazy.ensureForDistance;
-    group.userData.ensureAllLodLevels = lazy.ensureAll;
+    if (isGiant) {
+      lod = new THREE.LOD();
+      const meshLevel = new THREE.Mesh(getGeom(LOD_MID_DETAIL), material);
+      tagForShadows(meshLevel, { cast: false, receive: false });
+      lod.addLevel(meshLevel, 0);
+      group.add(lod);
+      group.userData.ensureLodForDistance = () => {};
+      group.userData.ensureAllLodLevels = () => {};
+    } else {
+      const lazy = createLazyLod((detail) => {
+        const meshLevel = new THREE.Mesh(getGeom(detail), material);
+        tagForShadows(meshLevel);
+        return meshLevel;
+      });
+      lod = lazy.lod;
+      group.add(lod);
+      group.userData.ensureLodForDistance = lazy.ensureForDistance;
+      group.userData.ensureAllLodLevels = lazy.ensureAll;
+    }
   }
 
   // v0.71.6 — debug ground footprint REMOVED. The v0.5x-era debug
@@ -1054,23 +1150,32 @@ export function createAsteroidFromSpec({ spec, scene } = {}) {
   const baseScale = mesh.scale.clone();
   let fadeScale = 1;
 
+  // v0.92.0 — giant bodies (radius > 300u) never use the small-rock size
+  // fade (it would shrink a 30 km rock to zero at 800u) and are never
+  // split. v0.97.0 — they also have no opacity fade: the normal scene fog
+  // hides them at their 10.5R stream boundary and fades them in like any
+  // other rock (see asteroid-models.js).
+  const isGiant = isGiantSpec(spec);
+
   /**
    * v0.87.0 — Scale factor for the body at a given camera distance.
    *
-   * 1 = full size, 0 = gone. The body fades out over
-   * ASTEROID_FADE_START_DISTANCE .. ASTEROID_FADE_END_DISTANCE, which ends
-   * exactly at the nearest streaming-bubble edge. A body that is spawned
-   * or evicted at the bubble edge therefore appears/disappears at size 0
-   * and can never be seen to pop, however big it is.
+   * 1 = full size, 0 = gone. `surfaceDist` is the camera distance to the
+   * body's SURFACE (centre distance minus the body radius), so a 300u
+   * titan fades at the same surface distance as a 6u pebble. The band
+   * (ASTEROID_FADE_START_DISTANCE .. ASTEROID_FADE_END_DISTANCE) lies
+   * where the scene fog leaves < 2 % of the light, and it ends before the
+   * nearest chunk column can be added or evicted, so the body is at size
+   * 0 while out there — it can neither pop nor be seen to grow in.
    *
-   * @param {number} dist Camera distance in world units.
+   * @param {number} surfaceDist Camera-to-surface distance in world units.
    * @returns {number} 0 .. 1
    */
-  function fadeFactorForDistance(dist) {
+  function fadeFactorForDistance(surfaceDist) {
     const span = ASTEROID_FADE_END_DISTANCE - ASTEROID_FADE_START_DISTANCE;
-    if (!(span > 0) || dist <= ASTEROID_FADE_START_DISTANCE) return 1;
-    if (dist >= ASTEROID_FADE_END_DISTANCE) return 0;
-    const t = (dist - ASTEROID_FADE_START_DISTANCE) / span;
+    if (!(span > 0) || surfaceDist <= ASTEROID_FADE_START_DISTANCE) return 1;
+    if (surfaceDist >= ASTEROID_FADE_END_DISTANCE) return 0;
+    const t = (surfaceDist - ASTEROID_FADE_START_DISTANCE) / span;
     // smoothstep, reversed: 1 at the start of the band, 0 at the end.
     return 1 - t * t * (3 - 2 * t);
   }
@@ -1092,32 +1197,45 @@ export function createAsteroidFromSpec({ spec, scene } = {}) {
     // crossfade value — both levels render during the transition
     // window so the change is invisible.
     const lod = mesh.userData.lod;
-    if (lod && camera) {
-      // v0.72.4 — lazy LOD: build the closer tiers as the camera
-      // approaches (the far tier was built at spawn). Must run BEFORE
-      // lod.update so the level is present when LOD picks it.
+    if (camera) {
       const dist = camera.position.distanceTo(mesh.position);
-      // v0.87.0 — distance fade (see fadeFactorForDistance). Applied before
-      // the LOD pick so the body is already the right size when a level
-      // switches.
-      const wantFade = fadeFactorForDistance(dist);
-      if (wantFade !== fadeScale) {
-        fadeScale = wantFade;
-        if (wantFade === 1) mesh.scale.copy(baseScale);
-        else mesh.scale.copy(baseScale).multiplyScalar(wantFade);
+      if (isGiant) {
+        // v0.97.0 — opaque, fogged giant: no scale fade, no opacity fade.
+        // The scene fog keeps it invisible at the stream boundary.
+        if (!mesh.visible) mesh.visible = true;
+      } else if (lod) {
+        // v0.72.4 — lazy LOD: build the closer tiers as the camera
+        // approaches (the far tier was built at spawn). Must run BEFORE
+        // lod.update so the level is present when LOD picks it.
+        // v0.87.0 — distance fade (see fadeFactorForDistance). Applied before
+        // the LOD pick so the body is already the right size when a level
+        // switches.
+        // v0.95.2 — fade by SURFACE distance (a 300u titan reaches 300u
+        // closer with its near edge than a pebble does).
+        const surfaceDist = Math.max(0, dist - spec.radius);
+        const wantFade = fadeFactorForDistance(surfaceDist);
+        if (wantFade !== fadeScale) {
+          fadeScale = wantFade;
+          if (wantFade === 1) mesh.scale.copy(baseScale);
+          else mesh.scale.copy(baseScale).multiplyScalar(wantFade);
+        }
+        // v0.95.2 — a fully faded body is hidden completely: no zero-scale
+        // draw calls for the far ring that the fog has already swallowed.
+        const showFaded = wantFade > 0;
+        if (mesh.visible !== showFaded) mesh.visible = showFaded;
+        if (typeof mesh.userData.ensureLodForDistance === 'function') {
+          mesh.userData.ensureLodForDistance(dist);
+        }
+        // v0.77.0 — flip the shadow caster flag only when it changes, so the
+        // common case is one boolean compare per asteroid per frame (the
+        // traverse below runs once per crossing, not every frame).
+        const wantCast = dist <= shadowCastDistance;
+        if (mesh.userData.castsShadow !== wantCast) {
+          mesh.userData.castsShadow = wantCast;
+          applyCastShadow(mesh, wantCast);
+        }
+        lod.update(camera, 0.5);
       }
-      if (typeof mesh.userData.ensureLodForDistance === 'function') {
-        mesh.userData.ensureLodForDistance(dist);
-      }
-      // v0.77.0 — flip the shadow caster flag only when it changes, so the
-      // common case is one boolean compare per asteroid per frame (the
-      // traverse below runs once per crossing, not every frame).
-      const wantCast = dist <= shadowCastDistance;
-      if (mesh.userData.castsShadow !== wantCast) {
-        mesh.userData.castsShadow = wantCast;
-        applyCastShadow(mesh, wantCast);
-      }
-      lod.update(camera, 0.5);
     }
   }
 
@@ -1136,6 +1254,10 @@ export function createAsteroidFromSpec({ spec, scene } = {}) {
    * @returns {object[]} 0 or 2 child specs.
    */
   function split() {
+    // v0.92.0 — a giant (radius > 300u) is destroyed by one hit instead of
+    // breaking into two 15 km halves (those would be giants as well and
+    // turn one kill into a chain of giant spawns).
+    if (isGiant) return [];
     const childRadius = spec.radius * SPLIT_CHILD_RADIUS_RATIO;
     if (!(childRadius >= MIN_ASTEROID_RADIUS)) return [];
     // Per-child seed derived from the parent radius — children are fully
@@ -1176,8 +1298,97 @@ export function createAsteroidFromSpec({ spec, scene } = {}) {
     return children;
   }
 
+  /**
+   * v0.93.0 — bounding-sphere radius of the rendered mesh (world units).
+   * Used by the broad-phase of the screen-accurate bullet test. Library
+   * models are normalised to a unit radius (measured max vertex radius
+   * 1.009 across all baked GLBs), so `spec.radius * 1.02` is a tight bound
+   * without scanning any geometry. Procedural fallback shapes can bulge
+   * past their nominal radius (noise + boulders), so their real geometry
+   * bound is measured instead.
+   *
+   * @returns {number}
+   */
+  function getHitRadius() {
+    if (mesh.userData.sharedAssets) return spec.radius * 1.02;
+    const scaleMax = Math.max(Math.abs(baseScale.x), Math.abs(baseScale.y), Math.abs(baseScale.z));
+    let best = spec.radius;
+    const consider = (obj) => {
+      if (!obj || !obj.isMesh || !obj.geometry) return;
+      const bound = getGeometryBound(obj.geometry);
+      const off = Math.hypot(obj.position.x, obj.position.y, obj.position.z);
+      const r = (off + bound.maxVertexRadius) * scaleMax;
+      if (r > best) best = r;
+    };
+    const lod = mesh.userData.lod;
+    const levels = lod && Array.isArray(lod.levels) ? lod.levels : null;
+    if (levels) {
+      for (let i = 0; i < levels.length; i++) {
+        const obj = levels[i].object;
+        if (!obj) continue;
+        if (obj.isMesh) consider(obj);
+        else obj.traverse(consider);
+      }
+    } else {
+      mesh.traverse(consider);
+    }
+    return best;
+  }
+
+  /**
+   * v0.93.0 — narrow-phase of the screen-accurate bullet test.
+   *
+   * The bullet's swept segment (prev → current) on the play plane and the
+   * camera define an infinite wedge: every camera ray through the bullet's
+   * screen path. The asteroid is hit when any triangle of its currently
+   * rendered LOD mesh crosses that wedge. The test runs in the mesh's local
+   * space (the inverse world matrix maps the camera and the bullet segment
+   * into it; an affine map preserves the wedge), so the shared geometry's
+   * vertices never have to be transformed.
+   *
+   * @param {number} camX @param {number} camY @param {number} camZ
+   * @param {number} prevX @param {number} prevY @param {number} prevZ
+   * @param {number} curX @param {number} curY @param {number} curZ
+   * @returns {boolean}
+   */
+  function hitTestBulletPath(camX, camY, camZ, prevX, prevY, prevZ, curX, curY, curZ) {
+    const lod = mesh.userData.lod;
+    const levels = lod && Array.isArray(lod.levels) ? lod.levels : null;
+    let levelObj = null;
+    if (levels && levels.length > 0) {
+      let idx = typeof lod.getCurrentLevel === 'function' ? lod.getCurrentLevel() : 0;
+      if (!(idx >= 0 && idx < levels.length)) idx = 0;
+      levelObj = levels[idx].object;
+    }
+    if (!levelObj) levelObj = mesh;
+    let hit = false;
+    const testMesh = (obj) => {
+      if (hit || !obj.isMesh || !obj.geometry) return;
+      const entry = getGeometryTriangles(obj.geometry);
+      if (entry.triCount === 0) return;
+      obj.updateWorldMatrix(true, false);
+      _invMatrix.copy(obj.matrixWorld).invert();
+      _localCam.set(camX, camY, camZ).applyMatrix4(_invMatrix);
+      _localPrev.set(prevX, prevY, prevZ).applyMatrix4(_invMatrix);
+      _localCur.set(curX, curY, curZ).applyMatrix4(_invMatrix);
+      if (cameraWedgeIntersectsMesh(
+        _localCam.x, _localCam.y, _localCam.z,
+        _localPrev.x, _localPrev.y, _localPrev.z,
+        _localCur.x, _localCur.y, _localCur.z,
+        entry.tris, entry.triCount,
+      )) hit = true;
+    };
+    if (levelObj.isMesh) testMesh(levelObj);
+    else levelObj.traverse(testMesh);
+    return hit;
+  }
+
   function dispose() {
     scene.remove(mesh);
+    // v0.92.0 — a giant's fog-free material is a per-entity clone; release
+    // it before the shared-asset early return.
+    const owned = mesh.userData.ownedMaterial;
+    if (owned && typeof owned.dispose === 'function') owned.dispose();
     // v0.79.0 — library-backed asteroids share one geometry per
     // (archetype, variant, LOD) and one material per archetype across
     // the whole field. Disposing them here would break every other
@@ -1204,6 +1415,9 @@ export function createAsteroidFromSpec({ spec, scene } = {}) {
       }
     },
     getRadius() { return spec.radius; },
+    // v0.93.0 — screen-accurate bullet collision (bounding sphere + mesh).
+    getHitRadius,
+    hitTestBulletPath,
     getSize() { return spec.size; },
     getPosition() { return mesh.position; },
     getVelocity() { return { x: spec.velocity.x, z: spec.velocity.z }; },
